@@ -36,3 +36,6 @@ jq -n --arg purpose "$purpose" --arg commit "$CIRCLE_SHA1" \
     packed_sha256:$packed_sha256,final_command:"ansible-lint",
     allowed_run_attributes:["command","name"],circleci_failed_step_observed:false}' \
   | tee "/tmp/ansible-lint-pack-evidence/${purpose}.json"
+
+# Keep the exact member for the byte comparison with the published Registry source.
+mv "$temporary/orb.yml" "/tmp/ansible-lint-pack-evidence/orb-${purpose}.yml"

@@ -247,6 +247,12 @@ by the job.
 | `injection` | In `lint-pack`, `orb-tools/continue` requires the setup pack. It injects that pack as `ansible-lint` into `.circleci/test-deploy.yml` and starts `test-deploy`. | `baseline-self-test-2.0.0-injection.json` and `baseline-injection.json` |
 | `publication` | In `test-deploy`, the second pack builds its own archive. Production publish requires this pack and the integration jobs and runs on release tags. | `baseline-self-test-2.0.0-publication.json` and `baseline-publication.json` |
 
+Each pack job also saves its exact `./orb.yml` member as `orb-injection.yml`
+or `orb-publication.yml`. After release, download both from the tag pipeline.
+Encode the Registry's decoded `orbVersion.source` string as UTF-8, preserving
+its final newline exactly. Compare those bytes with each file using `cmp`,
+and record the byte counts and SHA-256 hashes for #5558.
+
 For the #5555 and #5557 handoff, match `pipeline_id` and the full `commit`
 across the two pack reports. Each `job_url` identifies its own run. In each
 report, `self_test.file` and `self_test.report_sha256` identify the preceding

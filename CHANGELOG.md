@@ -7,6 +7,8 @@ with the compatibility and image-update policy in [README.md](README.md).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-29
+
 ### Changed
 
 - **Breaking change in 2.0.0.** In `ansible-lint/execute`, `molecule-role-test`
@@ -194,6 +196,7 @@ The exact release commit and publication date are unconfirmed.
 The historical entries use published source differences and the corresponding
 implementation history. No historical tag or compare link is assumed.
 
-[Unreleased]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/tree/v1.0.0
