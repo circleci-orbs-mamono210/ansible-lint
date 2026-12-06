@@ -5,6 +5,13 @@ orbs:
   orb-tools: circleci/orb-tools@12.5.0
   shellcheck: circleci/shellcheck@3.1
 
+executors:
+  handoff-pack:
+    docker:
+      # CircleCI CLI 1.22.0 on cimg/base, linux/amd64.
+      - image: circleci/circleci-cli@sha256:c48fcdb50d384c99e52afdac1c82fe63b2e9f215cead9b514414de84a6a61b1b
+    resource_class: medium
+
 filters: &filters
   tags:
     only: /.*/
@@ -37,6 +44,37 @@ workflows:
                 path: /tmp/ansible-lint-pack-evidence
                 destination: packed-orb-structure
           filters: *filters
+      - orb-tools/pack:
+          name: pack-role-handoff
+          executor: handoff-pack
+          checkout: false
+          source_dir: /tmp/role-handoff-src/src
+          orb_dir: /tmp/role-handoff-pack
+          persist_to_workspace: false
+          pre-steps:
+            - checkout
+            - run:
+                name: Test the consumer evidence decisions
+                command: python3 .circleci/role-handoff/test_verify.py
+            - run:
+                name: Prepare the identifiable role test candidate
+                environment:
+                  HANDOFF_PIPELINE_ID: << pipeline.id >>
+                command: python3 .circleci/role-handoff/pack.py prepare
+          post-steps:
+            - run:
+                name: Package the exact test member for the epel repository
+                environment:
+                  HANDOFF_PIPELINE_ID: << pipeline.id >>
+                command: python3 .circleci/role-handoff/pack.py export
+            - store_artifacts:
+                path: /tmp/role-handoff-output
+                destination: role-handoff
+          filters:
+            branches:
+              only: "5585"
+            tags:
+              ignore: /.*/
       - orb-tools/review:
           orb_name: ansible-lint
           post-steps:
