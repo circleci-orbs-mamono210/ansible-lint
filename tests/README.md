@@ -1,6 +1,6 @@
 # Ansible lint Orb integration tests
 
-The six default-executor jobs below use the public `ansible-lint/execute` from the same commit's
+The seven default-executor jobs below use the public `ansible-lint/execute` from the same commit's
 packed Orb, injected by orb-tools 12.5.0. Only production publish receives
 `CIRCLECI_ORBS`. No test needs a dev publish or publishing token.
 
@@ -9,6 +9,7 @@ packed Orb, injected by orb-tools 12.5.0. Only production publish receives
 | `normal-test` | `tests/fixtures/normal/playbook.yml` | Both default to false | Exactly one Ansible file processed, zero failures/warnings, exit 0; no dependency install |
 | `role-test` | `test_resources/` | `molecule_role_test: true` | Install this repository at `CIRCLE_SHA1`, then the fixed Molecule dependency; lint succeeds |
 | `playbook-test` | `tests/fixtures/playbook/` | `molecule_playbook_test: true` | Install both requirements files, verify both distinct role names/revisions; lint succeeds |
+| `both-flags-test` | `tests/fixtures/playbook/` | Both `true` | Install the consumer at its current revision, then the playbook and Molecule roles, before the argument-free lint |
 | `negative-test` | `tests/fixtures/negative/playbook.yml` | Both default to false | Real exit 2, exactly one `name[missing]` at `playbook.yml:6`; only the separately recorded notices below may accompany it |
 | `resource-class-test` | Playbook fixture | Playbook flag, executor `resource_class: medium` | Same dependency assertions and successful lint in the explicit resource class |
 | `custom-image-test` | Playbook fixture | Playbook flag, explicit separate image digest | Required executables/versions, both dependency installs and successful lint |
@@ -26,6 +27,40 @@ checkout. Without a marker, ansible-lint discovers the filesystem root and may
 lint external installed roles as project input. Dependency installation, version
 checks and Ansible syntax loading remain enabled; no lint rule is skipped.
 Setup checks the discovered playbook project root before execute.
+
+## Runtime regressions for 2.1.0 (#5590)
+
+`runtime-regression` runs after the default and Python regression jobs and
+`omitted-results`. Its `runtime-regression/runtime-regression.json` artifact
+identifies the candidate commit, pipeline, workflow, actual inline Orb YAML
+digest, source job URLs, observed Galaxy arguments and installed revisions.
+The two self-install checks use the URL and SHA of the CircleCI project calling
+the Orb. The separate epel short-name test is documented under #5587.
+
+| Flags | Required Galaxy calls in order, before lint |
+| --- | --- |
+| Role only | Consumer repository at its current SHA, then the scenario requirements |
+| Playbook only | Playbook requirements, then the scenario requirements |
+| Both | Consumer repository, playbook requirements, then the scenario requirements |
+| Both omitted on the scenario fixture | Scenario requirements only |
+
+For the last row the job reads this workflow's two #5586 C5 receipts and
+`scenario-controls.json`. It checks the fixed input commit and path against
+`tests/fixtures/omitted/inputs.json`, the candidate and actual pack against the
+current checkout, both job identities, the pre-lint Galaxy call and lint exit 0.
+If either receipt is missing or belongs to a different candidate, repeat the
+omitted scenario jobs and aggregation for that candidate.
+
+The normal fixture must exit 0. The negative fixture must exit 2 with one
+`name[missing]` at `playbook.yml:6`. Both routes record the real no-argument
+invocation. An unrecognised diagnostic fails the job. The default job stores
+the raw `1.stdout`, `1.stderr`, `1.result.json` and `verification.json` in
+`negative-evidence/`; the Python job stores `negative-<index>.stdout`,
+`.stderr` and `.json` in `python-install-evidence/` before returning from the
+observer. On a retry, retain both job URLs and outputs. The summary lists
+negative runs from each attempt of the same pipeline. If an extra warning
+recurs, investigate its cause and rerun the required regressions on the
+corrected candidate before accepting it.
 
 ## Compile-time checks for the execute parameters (#5555, #5589)
 
@@ -824,7 +859,7 @@ Both paths use the same fixtures, flags, and pinned role revision
 | `negative-test` | `python-negative-test` | Exit code, violation, every output line (T18 enforces equal expectations) |
 | `resource-class-test` | `python-resource-class-test` | As `playbook-test` |
 | `custom-image-test` | None | The new path has one verified image |
-| None | `python-molecule-test` | The existing path has no job with both flags false and Molecule requirements |
+| `omitted-default-scenario` | `omitted-python-scenario` | Bare execute on the identical #5586 fixture; `python-molecule-test` additionally exercises explicit false values |
 
 Known differences, which are not lint results:
 

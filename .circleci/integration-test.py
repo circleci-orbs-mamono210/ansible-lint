@@ -25,6 +25,7 @@ def setup(source, case):
     source = Path(source).resolve()
     case_fixtures = {"normal": "tests/fixtures/normal", "negative": "tests/fixtures/negative",
                      "role": "test_resources", "playbook": "tests/fixtures/playbook",
+                     "both": "tests/fixtures/playbook",
                      "resource-class": "tests/fixtures/playbook", "custom-image": "tests/fixtures/playbook"}
     fixture = source / case_fixtures[case]
     if any(Path.cwd().iterdir()):
@@ -51,7 +52,7 @@ def setup(source, case):
             files[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
     if case in ("normal", "negative") and set(files) != {"playbook.yml"}:
         raise ValueError("Normal/negative fixtures must contain exactly one real playbook")
-    if case in ("playbook", "resource-class", "custom-image"):
+    if case in ("playbook", "both", "resource-class", "custom-image"):
         from ansiblelint.file_utils import find_project_root
         project, _ = find_project_root([])
         if project.resolve() != Path.cwd().resolve():
@@ -61,20 +62,21 @@ def setup(source, case):
     if commit != os.environ["CIRCLE_SHA1"]:
         raise ValueError("Fixture source differs from CIRCLE_SHA1")
     calls, installs = [], []
-    if case == "role":
+    if case in ("role", "both"):
         url = os.environ["CIRCLE_REPOSITORY_URL"]
         if url.startswith("git@github.com:"):
             url = "https://github.com/" + url.split(":", 1)[1]
         if url.removesuffix(".git") != REPOSITORY:
             raise ValueError("Unexpected self-repository URL")
-        calls = [["install", "git+" + os.environ["CIRCLE_REPOSITORY_URL"] + "," + commit],
-                 ["install", "-r", "molecule/default/requirements.yml"]]
-        installs = [{"name": "ansible-lint", "version": commit}, {"name": "mamono210.epel", "version": EPEL}]
-    elif case in ("playbook", "resource-class", "custom-image"):
-        calls = [["install", "-r", "roles/requirements.yml"],
-                 ["install", "-r", "molecule/default/requirements.yml"]]
-        installs = [{"name": "fixture_playbook_epel", "version": EPEL},
-                    {"name": "fixture_molecule_epel", "version": EPEL}]
+        calls.append(["install", "git+" + os.environ["CIRCLE_REPOSITORY_URL"] + "," + commit])
+        installs.append({"name": "ansible-lint", "version": commit})
+    if case in ("playbook", "both", "resource-class", "custom-image"):
+        calls.append(["install", "-r", "roles/requirements.yml"])
+        installs.append({"name": "fixture_playbook_epel", "version": EPEL})
+    if calls:
+        calls.append(["install", "-r", "molecule/default/requirements.yml"])
+        installs.append({"name": "mamono210.epel" if case == "role" else "fixture_molecule_epel",
+                         "version": EPEL})
     roles = Path("/tmp/ansible-lint-installed-roles")
     roles.mkdir(exist_ok=False)
     save("context.json", {"case": case, "commit": commit, "job_url": os.environ["CIRCLE_BUILD_URL"],
@@ -111,10 +113,11 @@ def setup(source, case):
 
 def galaxy(real, args):
     # Observe exactly the public command's requests; keep argv, environment and status.
+    lint_started = (EVIDENCE / "lint-started").exists()
     code = subprocess.call([real, *args])
     with (EVIDENCE / "galaxy.jsonl").open("a") as stream:
         stream.write(json.dumps({"args": args, "exit_code": code,
-                                 "lint_started": (EVIDENCE / "lint-started").exists()}) + "\n")
+                                 "lint_started": lint_started}) + "\n")
     return code if code >= 0 else 128 - code
 
 
@@ -144,10 +147,9 @@ def verify():
     # ansible-lint also queries installed collections; this is not an install.
     calls = [c for c in all_calls if c["args"] != ["collection", "list", "--format=json"]]
     expected = context["expected_calls"]
-    if [c["args"] for c in calls[:len(expected)]] != expected or any(c["exit_code"] for c in all_calls):
+    pre_lint = [c["args"] for c in calls if not c["lint_started"]]
+    if pre_lint != expected or any(c["exit_code"] for c in all_calls):
         raise ValueError("Missing or failed public execute dependency-install request")
-    if any(c["lint_started"] for c in calls[:len(expected)]):
-        raise ValueError("Required installs must occur before the final linter invocation")
     if not expected and calls:
         raise ValueError("Normal/negative execute unexpectedly installed dependencies")
     for relative, digest in context["fixture_sha256"].items():
@@ -165,15 +167,16 @@ def verify():
     if expected:
         for r in archives:
             allowed = ((r["repository"] == "https://github.com/ansible-roles-mamono210/epel" and r["commit"] == EPEL)
-                       or (context["case"] == "role" and r["repository"] == REPOSITORY and r["commit"] == context["commit"]))
+                       or (context["case"] in ("role", "both") and r["repository"] == REPOSITORY and r["commit"] == context["commit"]))
             if not allowed:
                 raise ValueError("Unpinned or unexpected dependency archive")
         if not any(r["commit"] == EPEL for r in archives):
             raise ValueError("Missing pinned external role archive")
-        if context["case"] == "role" and not any(r["commit"] == context["commit"] for r in archives):
+        if context["case"] in ("role", "both") and not any(r["commit"] == context["commit"] for r in archives):
             raise ValueError("Missing self-repository archive")
     elif archives:
         raise ValueError("Unexpected dependency archive")
+    violations = []
     if context["case"] != "negative":
         lint_calls = [json.loads(x) for x in (EVIDENCE / "lint.jsonl").read_text().splitlines()]
         if [x["args"] for x in lint_calls] != [["--version"], []] or any(x["exit_code"] for x in lint_calls):
@@ -186,9 +189,20 @@ def verify():
             raise ValueError("No evidence that real Ansible files were linted successfully")
         if context["case"] == "normal" and summary.groups() != ("1", "1"):
             raise ValueError("Normal test must inspect exactly its one playbook")
+        final = lint_calls[-1]
+    else:
+        negative = Path("/tmp/ansible-lint-negative-evidence")
+        checked = json.loads((negative / "verification.json").read_bytes())
+        final = json.loads((negative / "1.result.json").read_bytes())
+        if (checked["result"], checked["commit"], checked["job_url"], checked["real_exit_code"]) != (
+            "passed", context["commit"], context["job_url"], final["exit_code"]
+        ):
+            raise ValueError("Negative verification differs from the actual lint invocation")
+        violations = checked["violations"]
     report = {"result": "passed", "case": context["case"], "commit": context["commit"],
               "job_url": context["job_url"], "installed_roles": installed,
-              "fixture_sha256": context["fixture_sha256"],
+              "fixture_sha256": context["fixture_sha256"], "pre_lint_galaxy": pre_lint,
+              "lint": {"argv": final["args"], "exit_code": final["exit_code"], "violations": violations},
               "execute_success_evidence": "Previous public ansible-lint/execute steps in this same job"}
     save("verification.json", report)
     print(json.dumps(report))

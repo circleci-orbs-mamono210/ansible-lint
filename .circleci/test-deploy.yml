@@ -66,6 +66,20 @@ commands:
       - run:
           name: Verify fixture integrity and actual installed role revisions
           command: python3 /tmp/ansible-lint-orb-source/.circleci/integration-test.py verify
+  retain-runtime-report:
+    parameters:
+      report:
+        type: string
+    steps:
+      - run:
+          name: Retain this job's checked runtime report
+          command: |
+            mkdir -p /tmp/runtime-inputs
+            cp "<< parameters.report >>" "/tmp/runtime-inputs/${CIRCLE_JOB:?}.runtime.json"
+      - persist_to_workspace:
+          root: /tmp/runtime-inputs
+          paths:
+            - "*.runtime.json"
   collect-ci-evidence:
     parameters:
       dependencies:
@@ -92,6 +106,8 @@ commands:
       - store_artifacts:
           path: /tmp/ansible-lint-integration-evidence
           destination: integration-evidence
+      - retain-runtime-report:
+          report: /tmp/ansible-lint-integration-evidence/verification.json
 
   check-python-install:
     parameters:
@@ -143,6 +159,8 @@ commands:
       - store_artifacts:
           path: /tmp/ansible-lint-python-install-evidence
           destination: python-install-evidence
+      - retain-runtime-report:
+          report: /tmp/ansible-lint-python-install-evidence/python-install.json
   check-install-script:
     # Runs src/scripts/install.sh of this commit under one controlled
     # condition. It is not the public step; see tests/README.md.
@@ -234,6 +252,24 @@ jobs:
       - store_artifacts:
           path: /tmp/omitted-results
           destination: omitted-results
+      - persist_to_workspace:
+          root: /tmp/omitted-results
+          paths:
+            - scenario-controls.json
+  runtime-regression:
+    executor: ansible-lint/default
+    steps:
+      - checkout
+      - attach_workspace:
+          at: /tmp/runtime-inputs
+      - run:
+          name: Check runtime regressions and the two same-candidate scenario controls
+          environment:
+            RUNTIME_PIPELINE_ID: << pipeline.id >>
+          command: python3 .circleci/runtime-regression.py /tmp/runtime-inputs /tmp/runtime-results
+      - store_artifacts:
+          path: /tmp/runtime-results
+          destination: runtime-regression
   validate-execute-config:
     executor: ansible-lint/default
     steps:
@@ -302,6 +338,17 @@ jobs:
       - prepare-integration:
           case: playbook
       - ansible-lint/execute:
+          molecule_playbook_test: true
+      - verify-integration
+      - collect-ci-evidence
+  both-flags-test:
+    executor: ansible-lint/default
+    working_directory: /tmp/ansible-lint-case
+    steps:
+      - prepare-integration:
+          case: both
+      - ansible-lint/execute:
+          molecule_role_test: true
           molecule_playbook_test: true
       - verify-integration
       - collect-ci-evidence
@@ -399,6 +446,8 @@ jobs:
       - store_artifacts:
           path: /tmp/ansible-lint-python-install-evidence
           destination: python-install-evidence
+      - retain-runtime-report:
+          report: /tmp/ansible-lint-python-install-evidence/python-install.json
   # --- New path: the inputs of the existing six categories (#5539) ---------
   python-role-test:
     executor: ansible-lint/python
@@ -453,6 +502,8 @@ jobs:
       - store_artifacts:
           path: /tmp/ansible-lint-python-install-evidence
           destination: python-install-evidence
+      - retain-runtime-report:
+          report: /tmp/ansible-lint-python-install-evidence/python-install.json
   python-resource-class-test:
     executor:
       name: ansible-lint/python
@@ -524,6 +575,8 @@ jobs:
       - store_artifacts:
           path: /tmp/ansible-lint-python-install-evidence
           destination: python-install-evidence
+      - retain-runtime-report:
+          report: /tmp/ansible-lint-python-install-evidence/python-install.json
   python-reinstall-test:
     # Contract S1 and S2 (F7, F8, F11): install again in the same job.
     executor: ansible-lint/python
@@ -565,6 +618,8 @@ jobs:
       - store_artifacts:
           path: /tmp/ansible-lint-python-install-evidence
           destination: python-install-evidence
+      - retain-runtime-report:
+          report: /tmp/ansible-lint-python-install-evidence/python-install.json
       - store_artifacts:
           path: /tmp/ansible-lint-install-script-evidence
           destination: install-script-evidence
@@ -602,6 +657,8 @@ jobs:
       - store_artifacts:
           path: /tmp/ansible-lint-python-install-evidence
           destination: python-install-evidence
+      - retain-runtime-report:
+          report: /tmp/ansible-lint-python-install-evidence/python-install.json
       - store_artifacts:
           path: /tmp/ansible-lint-install-script-evidence
           destination: install-script-evidence
@@ -748,6 +805,8 @@ workflows:
           filters: *filters
       - playbook-test:
           filters: *filters
+      - both-flags-test:
+          filters: *filters
       - negative-test:
           filters: *filters
       - resource-class-test:
@@ -821,6 +880,32 @@ workflows:
           requires:
             - validate-execute-config
           filters: *filters
+      - runtime-regression:
+          requires:
+            - omitted-results
+            - normal-test
+            - role-test
+            - playbook-test
+            - both-flags-test
+            - negative-test
+            - resource-class-test
+            - custom-image-test
+            - python-executor-test
+            - python-install-test
+            - python-role-test
+            - python-playbook-test
+            - python-both-flags-test
+            - python-molecule-test
+            - python-negative-test
+            - python-resource-class-test
+            - python-direct-docker-test
+            - python-install-first-test
+            - python-reinstall-test
+            - python-pip-settings-test
+            - python-failure-test
+            - python-explicit-image-test
+            - default-install-test
+          filters: *filters
       - orb-tools/publish:
           orb_name: orbss/ansible-lint
           vcs_type: << pipeline.project.type >>
@@ -844,6 +929,7 @@ workflows:
                         and .pipeline_id == $pipeline and .pack.archive_sha256 == $archive)
                     ' confirmed-execute-config.json > /dev/null
           requires:
+            - runtime-regression
             - omitted-results
             - orb-tools/pack
             - validate-execute-config

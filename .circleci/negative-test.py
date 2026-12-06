@@ -128,7 +128,15 @@ def wrap(evidence, args):
     if args == ["--version"]:
         return result.returncode if result.returncode >= 0 else 128 - result.returncode
     expected = json.loads((evidence / "expected.json").read_text())
-    assess(result.returncode, result.stdout, result.stderr, expected)
+    try:
+        assess(result.returncode, result.stdout, result.stderr, expected)
+    except ValueError as error:
+        write(evidence / "verification.json", {
+            "result": "failed", "reason": str(error), "commit": context["commit"],
+            "job_url": context["job_url"], "argv": args, "real_exit_code": result.returncode,
+            "stdout_file": f"{index}.stdout", "stderr_file": f"{index}.stderr",
+        })
+        raise
     return 0
 
 

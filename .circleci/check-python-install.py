@@ -914,6 +914,12 @@ def observe(name, real, arguments):
         # ends with 0 only for the one expected lint failure. Everything else,
         # including a success and a second lint call, ends it with 1.
         marker = STATE / "negative-lint-call"
+        capture = {"commit": os.environ["CIRCLE_SHA1"], "job_url": os.environ["CIRCLE_BUILD_URL"],
+                   "argv": arguments, "real_exit_code": result.returncode}
+        for channel in ("stdout", "stderr"):
+            filename = "negative-%d.%s" % (index, channel)
+            (EVIDENCE / filename).write_bytes(getattr(result, channel))
+            capture[channel + "_file"] = filename
         try:
             if marker.exists():
                 raise ValueError("Extra no-argument linter invocation")
@@ -921,9 +927,11 @@ def observe(name, real, arguments):
             expected = load(Path(__file__).resolve().parent.parent / NEGATIVE_EXPECTED)
             classify_negative(result.returncode, result.stdout, result.stderr, expected)
         except (OSError, ValueError, KeyError) as error:
+            save(EVIDENCE / ("negative-%d.json" % index), dict(capture, result="failed", reason=str(error)))
             print("Negative case rejected: " + str(error), file=sys.stderr, flush=True)
             (STATE / ("call-%d.returned" % index)).write_text("1", encoding="utf-8")
             return 1
+        save(EVIDENCE / ("negative-%d.json" % index), dict(capture, result="passed"))
         (STATE / ("call-%d.returned" % index)).write_text("0", encoding="utf-8")
         return 0
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
