@@ -241,7 +241,7 @@ jobs:
       - attach_workspace:
           at: /tmp/execute-config-input
       - run:
-          name: Compile six consumer configs against the verified candidate pack
+          name: Compile nine valid calls and six legacy calls and compare expanded steps
           environment:
             CONFIG_PIPELINE_ID: << pipeline.id >>
           command: >-
@@ -254,6 +254,8 @@ jobs:
           root: /tmp/execute-config-evidence
           paths:
             - execute-config-summary.json
+            - "*.yml"
+            - "*.response.json"
   verify-execute-config-evidence:
     executor: ansible-lint/default
     steps:
@@ -261,14 +263,13 @@ jobs:
       - attach_workspace:
           at: /tmp/execute-config-input
       - run:
-          name: Verify the six results from the required validation job
+          name: Recheck the publication pack, compiler responses and seven step comparisons
           environment:
             CONFIG_PIPELINE_ID: << pipeline.id >>
-          command: |
-            set -eu
-            workspace=/tmp/execute-config-input
-            python3 .circleci/validate-execute-config.py confirm "$workspace"
-            cp "$workspace/execute-config-summary.json" "$workspace/confirmed-execute-config.json"
+          command: python3 .circleci/validate-execute-config.py confirm /tmp/execute-config-input
+      - store_artifacts:
+          path: /tmp/execute-config-input/confirmed-execute-config.json
+          destination: execute-config-evidence/confirmed-execute-config.json
       - persist_to_workspace:
           root: /tmp/execute-config-input
           paths:

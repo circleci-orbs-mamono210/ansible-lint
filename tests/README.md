@@ -27,52 +27,49 @@ lint external installed roles as project input. Dependency installation, version
 checks and Ansible syntax loading remain enabled; no lint rule is skipped.
 Setup checks the discovered playbook project root before execute.
 
-## Compile-time checks for the 2.0.0 execute parameters (#5555)
+## Compile-time checks for the execute parameters (#5555, #5589)
 
-In the `test-deploy` workflow, `validate-execute-config` waits for
-`orb-tools/pack` and attaches its workspace. It checks the SHA-256 of
-`orb_source.tar.gz` and its `./orb.yml` member against that job's successful
-`baseline-publication.json`, including the full candidate commit and pipeline
-ID. It parses the member once and embeds its contents under
-`orbs.ansible-lint` in each of six independent consumer configs.
-Each config has the same `verify` workflow, `consumer` job, default executor,
-checkout and `ansible-lint/execute` step. Each supplied argument is true.
+In the `test-deploy` workflow, `validate-execute-config` attaches the workspace
+of its required `orb-tools/pack` job. It checks the commit, pipeline ID and
+successful 2.1.0 comparison with the 2.0.0 baseline in `baseline-publication.json`,
+then verifies the SHA-256 of `orb_source.tar.gz` and its `./orb.yml` member.
+It embeds that member as `orbs.ansible-lint` in each consumer config. Each config
+calls `ansible-lint/execute` after checkout in the `verify` workflow's `consumer` job.
+The job submits the config to CircleCI's `POST /api/v3/configs/compile` over
+anonymous HTTPS. Both verification jobs run without a publishing context.
 
-| Input artifact | Arguments to `execute` | Expected compiler result |
-| --- | --- | --- |
-| `role.yml` | `molecule_role_test` | Accepted |
-| `playbook.yml` | `molecule_playbook_test` | Accepted |
-| `both.yml` | `molecule_role_test`, `molecule_playbook_test` | Accepted |
-| `omitted.yml` | Both omitted | Accepted |
-| `legacy-role.yml` | `molecule-role-test` | `Unexpected argument(s): molecule-role-test` |
-| `legacy-playbook.yml` | `molecule-playbook-test` | `Unexpected argument(s): molecule-playbook-test` |
+Each cell gives the input filename without its `.yml` extension. CircleCI must
+accept all nine and expand the command with the two boolean values from that
+cell. Each omitted argument resolves to `false`.
 
-Each legacy input changes only the spelling of the key in its matching
-single-argument positive. The job sends each config to CircleCI's
-`POST /api/v3/configs/compile` using anonymous HTTPS. The request supplies
-only the config. It compiles the consumer workflow without running its steps.
-Both repository jobs run without a context. They use no additional credential
-and perform no dev publish.
+| `molecule_role_test` | `molecule_playbook_test` omitted | `molecule_playbook_test: false` | `molecule_playbook_test: true` |
+| --- | --- | --- | --- |
+| omitted | `omitted` | `playbook-false` | `playbook` |
+| `false` | `role-false` | `both-false` | `role-false-playbook-true` |
+| `true` | `role` | `role-true-playbook-false` | `both` |
 
-All four accepted results must include the referenced consumer job, its
-expanded run steps and both resolved flag values (omitted flags default to
-false). For each legacy input the compiler must report one error
-through `verify`, `consumer` and `ansible-lint/execute`, ending with the exact
-diagnostic in the table. An accepted legacy key, wrong or additional error,
-authentication or transport failure, missing workflow reference, or unprocessed
-case fails the job. Inputs and successful expansions are stored under
-`execute-config-evidence`. Its `execute-config-summary.json` records per-case
-outcomes and diagnostics, input hashes, the pack and validation job URLs,
-archive and member hashes, candidate SHA, pipeline ID and authentication mode.
-Use that SHA and pipeline ID to locate the setup pack's
-`packed-orb-structure/baseline-injection.json` and the continuation pack's
-`packed-orb-structure/baseline-publication.json`.
+For each key, the check compares explicit `false` with omission while holding
+the other key at each of its three settings. The seventh comparison checks
+`both-false` directly against `omitted`. Each pair must have identical complete
+`jobs.consumer.steps` after parsing. The comparison preserves sequence order,
+scalar types, command text and significant newlines. The summary records both
+step-list hashes and the result for each pair.
 
-`verify-execute-config-evidence` requires `validate-execute-config` to succeed.
-It reads the summary from the same workflow workspace, checks all six outcomes
-and the commit and pipeline ID, then logs the upstream and downstream job URLs.
-Only after these checks pass does the verifier persist `confirmed-execute-config.json`
-for the production publish job.
+For each old key (`molecule-role-test`, `molecule-playbook-test`), three separate
+configs supply it alone as `true`, alone as `false`, or as `false` alongside the
+corresponding new key set to `true`. Only a completed compiler rejection with a
+single diagnostic through `verify`, `consumer` and `ansible-lint/execute`, ending
+in `Unexpected argument(s): <old key>`, satisfies the case. Authentication,
+transport and unrelated configuration errors fail validation.
+
+`execute-config-evidence` contains every input, saved compiler response, successful
+expansion and `execute-config-summary.json`. The summary records the candidate SHA,
+pipeline ID, pack and validation job URLs, archive and member hashes, observed
+flags, exact rejection messages and the seven comparisons. `verify-execute-config-evidence`
+attaches the same pack, checks the submitted fixtures against it and recomputes
+the results from the saved responses and compiled files. Its `confirmed-execute-config.json`
+records the verifier job URL and the upstream summary hash. The production publish
+job consumes this confirmed result and matches its commit, pipeline ID and archive hash.
 
 ## v2.0.0 release checks (#5557)
 
