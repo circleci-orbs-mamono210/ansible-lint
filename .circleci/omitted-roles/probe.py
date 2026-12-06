@@ -16,7 +16,7 @@ def variable_states():
     }
 
 
-def start(events):
+def start(events, *, short_name=False):
     # site can process a venv's .pth twice. Record a process exactly once.
     if getattr(sys, "_orb_omitted_probe", False):
         return
@@ -28,14 +28,30 @@ def start(events):
         with open(events, "ab", buffering=0) as stream:
             stream.write((json.dumps(row) + "\n").encode())
 
-    emit("start", argv=sys.argv[1:], cwd=os.getcwd(), environment=variable_states())
+    argv = list(sys.argv[1:])
+    identity = {}
+    if short_name and tool == "ansible-galaxy":
+        for index, arg in enumerate(argv):
+            if arg.startswith("git+"):
+                revision = os.environ.get("CIRCLE_SHA1", "")
+                repo = os.environ.get("CIRCLE_REPOSITORY_URL", "")
+                exact = arg == f"git+{repo},{revision}"
+                identity["exact_self_install_arg"] = exact
+                # The raw Git URL may include credentials. Compare it in the process;
+                # store only the public equivalent of an exact match.
+                argv[index] = (
+                    "git+https://github.com/ansible-roles-mamono210/epel.git," + revision
+                    if exact
+                    else "<unexpected Git argument>"
+                )
+    emit("start", argv=argv, cwd=os.getcwd(), environment=variable_states(), **identity)
     if tool == "ansible-galaxy" or (tool == "ansible-lint" and sys.argv[1:]):
         return
 
     # These return values belong to the actual lint and syntax-check processes.
     # No options, role path, Python path or subprocess environment is injected.
     def returned(frame, event, value):
-        if event != "return" or value is None and frame.f_code.co_name != "_prepare_ansible_paths":
+        if event != "return":
             return
         name = frame.f_code.co_name
         if name not in (
@@ -44,11 +60,37 @@ def start(events):
             "_prepare_ansible_paths",
             "get_matches",
             "_load_role_path",
+            "_resolve_role_fqrn_with_check",
         ):
             return
         module = frame.f_globals.get("__name__")
+        if value is None and name != "_prepare_ansible_paths":
+            if (
+                short_name
+                and module == "ansible.playbook.role.definition"
+                and name == "_load_role_path"
+            ):
+                local = frame.f_locals
+                if local.get("role_name") == "epel" and "searches" in local:
+                    emit(
+                        "missing-role",
+                        name="epel",
+                        searches=list(map(str, local["role_search_paths"])),
+                    )
+            return
         try:
-            if module == "ansiblelint.file_utils" and name == "find_project_root":
+            if (
+                short_name
+                and module == "ansible_compat.runtime"
+                and name == "_resolve_role_fqrn_with_check"
+            ):
+                emit(
+                    "role-name",
+                    project=str(frame.f_locals["project_dir"]),
+                    name=str(value),
+                    check=frame.f_locals["role_name_check"],
+                )
+            elif module == "ansiblelint.file_utils" and name == "find_project_root":
                 emit("root", project=str(value[0]), reason=value[1])
             elif module == "ansiblelint.cli" and name == "get_config":
                 emit(
@@ -75,7 +117,17 @@ def start(events):
                     roles=paths,
                 )
             elif module == "ansiblelint.runner" and name == "get_matches":
-                emit("checked", files=sorted(str(f.path.resolve()) for f in value.files))
+                extra = {}
+                if short_name:
+                    extra["matches"] = [
+                        {
+                            "tag": m.tag,
+                            "file": os.path.abspath(m.filename),
+                            "message": str(m.message),
+                        }
+                        for m in value.matches
+                    ]
+                emit("checked", files=sorted(str(f.path.resolve()) for f in value.files), **extra)
             elif module == "ansible.playbook.role.definition" and name == "_load_role_path":
                 emit(
                     "role",

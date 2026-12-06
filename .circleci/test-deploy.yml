@@ -175,6 +175,14 @@ jobs:
       - store_artifacts:
           path: /tmp/omitted-inputs/omitted-pack
           destination: omitted-pack
+      - run:
+          name: Build the epel short-name controls from this pack
+          command: >-
+            python3 .circleci/short-name/bundle.py /tmp/omitted-inputs/omitted-pack
+            /tmp/short-name-output/epel-5587.zip
+      - store_artifacts:
+          path: /tmp/short-name-output
+          destination: short-name
       - persist_to_workspace:
           root: /tmp/omitted-inputs
           paths:
