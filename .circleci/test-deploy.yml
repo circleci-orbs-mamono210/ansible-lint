@@ -790,15 +790,17 @@ workflows:
                 name: Verify the actual publication archive preserves the exit code
                 command: bash .circleci/verify-packed-orb.sh dist/orb_source.tar.gz publication
             - run:
-                name: Run the 2.0.0 self-test for the publication pack
-                command: >-
-                  bash .circleci/test-compare-baseline.sh publication
-                  /tmp/ansible-lint-pack-evidence 2.0.0
-            - run:
-                name: Compare the publication pack with the 1.1.0 baseline and six adopted changes
+                name: Run the 2.1.0 self-test for the publication pack
                 environment:
                   PACK_PIPELINE_ID: << pipeline.id >>
-                command: bash .circleci/verify-packed-baseline.sh dist/orb_source.tar.gz publication
+                command: >-
+                  bash .circleci/test-compare-baseline.sh publication
+                  /tmp/ansible-lint-pack-evidence 2.1.0
+            - run:
+                name: Check the publication pack for zero public differences from 2.0.0
+                environment:
+                  PACK_PIPELINE_ID: << pipeline.id >>
+                command: bash .circleci/verify-packed-baseline.sh dist/orb_source.tar.gz publication 2.1.0
             - run:
                 name: Verify the actual publication archive holds this commit's install command
                 command: bash .circleci/verify-packed-install.sh dist/orb_source.tar.gz publication

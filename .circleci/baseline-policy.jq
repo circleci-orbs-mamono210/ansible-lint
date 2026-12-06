@@ -1,4 +1,4 @@
-# Compile the 2.0.0 list against the verified, published baseline.
+# Compile each release's adopted list against its verified, published baseline.
 # Paths in the list are data. No expression from the list is executed.
 def parts:
   if type == "string" and
@@ -34,7 +34,8 @@ def compile_entry($base; $targets):
          and .before != .after then .
     else error("invalid presence, value or change type at \($p)") end;
 
-. as $base | $record[0] as $r | $list[0] as $l
+def changes_for_200($base; $r):
+  $list[0] as $l
 | if ($list | length) != 1 or $l.baseline != ($r.orb + "@" + $r.version)
      or $l.target != ($r.orb + "@2.0.0") or $l.baseline_source != $r.stored_copy.path
      or ($l.differences | type) != "array"
@@ -46,10 +47,23 @@ def compile_entry($base; $targets):
   else . end
 | if ($rows | map(select(.change == "missing").parts) | sort) !=
      ($rows | map(select(.change == "added").copy_parts) | sort)
-  then error("each new definition must copy one removed definition") else . end
+  then error("each new definition must copy one removed definition") else $rows end;
+
+. as $base | $record[0] as $r
+| (if $r.version == "1.1.0" then
+     {target_release:"2.0.0", entries:changes_for_200($base; $r)}
+   elif $r.version == "2.0.0" then
+     # #5584 binds the otherwise indistinguishable [] to this version pair and path.
+     if $r.target_release != "2.1.0" or
+        $r.stored_copy.path != "tests/baseline/orbss-ansible-lint-2.0.0.yml" or
+        $r.ci_reference.expected_differences != "tests/baseline/expected-differences-2.0.0-to-2.1.0.json"
+     then error("expected the source and list adopted for 2.0.0 to 2.1.0")
+     elif $list != [[]] then error("expected exactly one empty JSON array")
+     else {target_release:$r.target_release, entries:[]} end
+   else error("unsupported baseline for an adopted difference list") end) as $policy
 | (reduce ["executors","commands","jobs"][] as $k ({};
      .[$k] = (if ($base | has($k)) then ($base[$k] | keys) else [] end))) as $names
 | [$names | to_entries[] | .key as $kind | .value[] | $kind + "." + .] as $targets
 | if $names != $r.ci_reference.public_names or ($targets | sort) != ($r.ci_reference.comparison_targets | sort)
   then error("identity record disagrees with baseline public names")
-  else {entries:$rows, public_names:$names} end
+  else $policy + {public_names:$names} end

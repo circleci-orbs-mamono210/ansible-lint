@@ -8,7 +8,7 @@
 # A case passes only when the comparison ends with the expected exit status,
 # the expected category, and exactly the expected differing paths.
 #
-# Usage: test-compare-baseline.sh <purpose> [<evidence directory>] [1.1.0|2.0.0]
+# Usage: test-compare-baseline.sh <purpose> [<evidence directory>] [1.1.0|2.0.0|2.1.0]
 set -euo pipefail
 
 purpose=${1:?injection, publication or local required}
@@ -21,6 +21,7 @@ target_release=${3:-1.1.0}
 case "$target_release" in
   1.1.0) baseline_version=1.0.0; evidence_file="baseline-self-test-${purpose}.json" ;;
   2.0.0) baseline_version=1.1.0; evidence_file="baseline-self-test-2.0.0-${purpose}.json" ;;
+  2.1.0) baseline_version=2.0.0; evidence_file="baseline-self-test-2.1.0-${purpose}.json" ;;
   *) echo "unsupported target release: $target_release" >&2; exit 1 ;;
 esac
 record="tests/baseline/orbss-ansible-lint-${baseline_version}.json"
@@ -29,9 +30,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 inputs=("$repository/$record" "$repository/$copy")
 positive="$repository/$copy"
-if [ "$target_release" = 2.0.0 ]; then
+if [ "$target_release" != 1.1.0 ]; then
   list=$(jq -er '.ci_reference.expected_differences' "$repository/$record")
   inputs+=("$repository/$list")
+fi
+if [ "$target_release" = 2.0.0 ]; then
   # Build the positive fixture independently of the list and the comparator.
   # Keep the packed YAML spelling for cases that edit a tag or a comment.
   positive="$work/positive.yml"
@@ -61,7 +64,7 @@ begin() {
   mkdir -p "$case_root/root/tests/baseline" "$case_root/dist"
   cp "$repository/$record" "$case_root/root/$record"
   cp "$repository/$copy" "$case_root/root/$copy"
-  if [ "$target_release" = 2.0.0 ]; then cp "$repository/$list" "$case_root/root/$list"; fi
+  if [ "$target_release" != 1.1.0 ]; then cp "$repository/$list" "$case_root/root/$list"; fi
   cp "$positive" "$candidate"
 }
 
@@ -147,6 +150,23 @@ expect() {
       (([.targets[] as $t | $t.differences[] |
           {element:$t.path, path:(.path | ltrimstr($t.path+".")), change, before, after}] | sort_by(.path))
        == ($plan[0].differences | map({element,path,change,before,after}) | sort_by(.path)))
+    ' "$case_root/result.json" > /dev/null; then
+      actual=$(jq -c '. + {valid_positive_evidence:false}' <<< "$actual")
+    fi
+  fi
+  if [ "$expected_status" -eq 0 ] && [ "$target_release" = 2.1.0 ]; then
+    # Check the positive report against the adoption in #5584, including all four definitions.
+    if ! jq -e '
+      .baseline.version == "2.0.0" and .target_release == "2.1.0" and
+      .baseline.size_bytes == 41257 and
+      .baseline.sha256 == "c594b42603c84af25e0784ddd7498d48c4d1408b50b35ae44b81daafd7eab15d" and
+      .expected_differences.path == "tests/baseline/expected-differences-2.0.0-to-2.1.0.json" and
+      .expected_differences.count == 0 and
+      (.public_names | map({key:.kind, value:.candidate}) | from_entries) ==
+        {executors:["default","python"], commands:["execute","install"], jobs:[]} and
+      all(.public_names[]; .matches) and
+      ([.targets[].path] | sort) == ["commands.execute","commands.install","executors.default","executors.python"] and
+      all(.targets[]; .differences == [] and .json_equal and .baseline_definition_sha256 == .candidate_definition_sha256)
     ' "$case_root/result.json" > /dev/null; then
       actual=$(jq -c '. + {valid_positive_evidence:false}' <<< "$actual")
     fi
@@ -628,6 +648,63 @@ expect 40 "$execute.parameters.molecule-playbook-test.default"
   edit_jq "$candidate" '.jobs = []'
   expect 40 'names.jobs'
   ;;
+
+2.1.0)
+  begin A01 accepted all "the four definitions and all public name sets match 2.0.0"
+  expect 0
+  begin A02 accepted all "mapping order, comment, examples and Orb metadata changed"
+  edit_jq "$candidate" '.commands.execute.parameters |= (to_entries | reverse | from_entries)
+    | .examples = {} | .description = "Different metadata"'
+  echo '# Pack formatting may differ.' >> "$candidate"
+  expect 0
+
+  begin B01 baseline source "stored source missing"
+  rm "$case_root/root/$copy"
+  expect 21 "the stored copy is missing"
+  begin B02 baseline record "identity record missing"
+  rm "$case_root/root/$record"
+  expect 20 "the identity record is missing"
+  begin B03 baseline source "stored source size changed"
+  echo >> "$case_root/root/$copy"
+  expect 22 "bytes; the record expects"
+  begin B04 baseline source "one byte changed without changing the size"
+  edit_text "$case_root/root/$copy" 'version: 2.1' 'version: 2.2'
+  expect 22 "SHA-256"
+
+  begin L01 policy list "the adopted list is missing"
+  rm "$case_root/root/$list"
+  expect 23 "missing or unreadable difference list"
+  begin L02 policy list "the adopted list contains one difference"
+  echo '[{"element":"commands.execute"}]' > "$case_root/root/$list"
+  expect 23 "exactly one empty JSON array"
+  begin L03 policy list "the identity selects another target release's identical empty array"
+  other=tests/baseline/expected-differences-2.0.0-to-2.2.0.json
+  cp "$case_root/root/$list" "$case_root/root/$other"
+  edit_record "$case_root/root/$record" ".ci_reference.expected_differences = \"$other\""
+  expect 23 "adopted for 2.0.0 to 2.1.0"
+  begin L04 policy record "only the target release in the identity changes"
+  edit_record "$case_root/root/$record" '.target_release = "2.2.0"'
+  expect 23 "adopted for 2.0.0 to 2.1.0"
+
+  begin D01 difference commands.execute "boolean default changed to a string"
+  edit_jq "$candidate" '.commands.execute.parameters.molecule_role_test.default = "false"'
+  expect 40 'commands.execute.parameters.molecule_role_test.default'
+  begin D02 difference commands.install "embedded install script lost its final newline"
+  edit_jq "$candidate" '.commands.install.steps[0].run.command |= rtrimstr("\n")'
+  expect 40 'commands.install.steps[0].run.command'
+  begin D03 difference executors.default "two enum values changed order"
+  edit_jq "$candidate" '.executors.default.parameters.resource_class.enum |= [.[1], .[0]] + .[2:]'
+  expect 40 'executors.default.parameters.resource_class.enum[0]' 'executors.default.parameters.resource_class.enum[1]'
+  begin D04 difference executors.python "the pinned image default changed"
+  edit_jq "$candidate" '.executors.python.parameters.image.default += "a"'
+  expect 40 'executors.python.parameters.image.default'
+  begin N01 name jobs "one public job added"
+  edit_jq "$candidate" '.jobs.extra = {executor:"default", steps:["checkout"]}'
+  expect 40 'names.jobs.extra'
+  begin N02 name commands "one public command removed"
+  edit_jq "$candidate" 'del(.commands.install)'
+  expect 40 'commands.install' 'names.commands.install'
+  ;;
 esac
 
 # --- Result --------------------------------------------------------------------
@@ -651,7 +728,8 @@ fi
 mkdir -p "$evidence_directory"
 jq -s --arg target_release "$target_release" --arg baseline_version "$baseline_version" \
   --arg result "$outcome" --arg purpose "$purpose" --arg commit "${CIRCLE_SHA1:-}" \
-  --arg job_url "${CIRCLE_BUILD_URL:-}" --argjson failed "$failed" --argjson skipped "$skipped" \
+  --arg job_url "${CIRCLE_BUILD_URL:-}" --arg pipeline_id "${PACK_PIPELINE_ID:-}" \
+  --argjson failed "$failed" --argjson skipped "$skipped" \
   --arg comparison_sha256 "$(sha256sum "$compare" | cut -d ' ' -f 1)" \
   --arg self_test_sha256 "$(sha256sum "$0" | cut -d ' ' -f 1)" \
   --arg yq_version "$(yq --version 2>&1 | head -n 1)" --arg jq_version "$(jq --version 2>&1 | head -n 1)" \
@@ -662,7 +740,8 @@ jq -s --arg target_release "$target_release" --arg baseline_version "$baseline_v
     isolation: "Each case used its own temporary copy of the identity record and the stored baseline and its own archive. No file of the repository was changed.",
     cases: length, failed_cases: $failed, skipped_cases: $skipped,
     by_group: (group_by(.group) | map({group: .[0].group, cases: length})),
-    results: .}' "$work/cases.jsonl" > "$evidence_directory/$evidence_file"
+    results: .} + (if $target_release == "2.1.0" then {pipeline_id:$pipeline_id} else {} end)' \
+  "$work/cases.jsonl" > "$evidence_directory/$evidence_file"
 echo "baseline comparison self-test ($target_release): $outcome ($total cases, $failed failed, $skipped skipped)"
 echo "evidence: $evidence_directory/$evidence_file"
 [ "$failed" -eq 0 ]

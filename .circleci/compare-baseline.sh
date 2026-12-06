@@ -1,7 +1,7 @@
 #!/bin/bash
-# Compare a packed Orb using the supplied baseline identity record. The 1.0.0
-# record selects the 1.1.0 equality rule. The 1.1.0 record selects the 2.0.0
-# difference list and public name checks (contract sections 5 and 23).
+# Compare a packed Orb using the supplied baseline identity record.
+# 1.0.0 selects two definitions. Later baselines select four definitions,
+# the public name sets and their release-specific list (contract §§5, 23, 24).
 # verify-packed-baseline.sh runs this for the actual archives.
 # test-compare-baseline.sh runs this same file for isolated inputs.
 #
@@ -76,7 +76,7 @@ baseline_version=$(jq -er -s 'select(length == 1) | .[0].version' "$temporary/re
   || stop 20 baseline-record "the record must contain a single JSON object with a version"
 case "$baseline_version" in
   1.0.0) targets=(executors.default commands.execute) ;;
-  1.1.0) targets=(executors.default executors.python commands.execute commands.install) ;;
+  1.1.0|2.0.0) targets=(executors.default executors.python commands.execute commands.install) ;;
   *) stop 20 baseline-record "unsupported comparison baseline: $baseline_version" ;;
 esac
 jq -e '
@@ -113,14 +113,14 @@ jq -e '(.stored_copy.size_bytes == .expected.size_bytes) and (.stored_copy.sha25
   "$temporary/record.json" > /dev/null \
   || stop 22 baseline-mismatch "the record describes its stored copy with values other than the expected ones"
 
-# The previous release uses an empty policy. The 2.0.0 identity record names
-# the adopted list in the candidate checkout; an absent list is an error.
+# The 1.0.0 baseline has no list. Later records identify an adopted list
+# in the candidate checkout, including the empty array adopted for 2.1.0.
 policy_file="$temporary/policy.json"
 printf '%s\n' '{"entries":[],"public_names":{}}' > "$policy_file"
 list_path=''
 list_sha256=''
 policy_sha256=''
-if [ "$baseline_version" = 1.1.0 ]; then
+if [ "$baseline_version" != 1.0.0 ]; then
   list_path=$(jq -er '.ci_reference.expected_differences | strings' "$temporary/record.json") \
     || stop 23 expected-differences "the record must name its expected difference list"
   relative_path "$list_path" || stop 23 expected-differences "list path must stay inside the root: $list_path"
@@ -174,7 +174,7 @@ parse baseline || status=$?
 if [ "$status" -ne 0 ]; then
   stop 50 internal "the verified baseline cannot be parsed: $(head -c 400 "$temporary/baseline.error")"
 fi
-if [ "$baseline_version" = 1.1.0 ]; then
+if [ -n "$list_path" ]; then
   cp "$here/baseline-policy.jq" "$temporary/policy.jq" 2> /dev/null \
     || stop 50 internal "cannot read the comparison program baseline-policy.jq"
   policy_sha256=$(sha256sum < "$temporary/policy.jq" | cut -d ' ' -f 1)
@@ -381,7 +381,7 @@ jq -n --arg outcome "$outcome" --arg category "$category" --argjson status "$exi
          differences} + (if has("mismatches") then {mismatches, expected_json_equal, listed_differences_match} else {} end)],
     definition_sha256_note: "SHA-256 of the sorted node entries of a target (path, key or value, tag, scalar value) as compact JSON with sorted keys and a final newline. It identifies the parsed definition, not the text."}
    + (if $list_path == "" then {} else
-      {target_release:"2.0.0", public_names:$names[0], policy_sha256:$policy_sha256,
+      {target_release:$policy[0].target_release, public_names:$names[0], policy_sha256:$policy_sha256,
        expected_differences:{path:$list_path, sha256:$list_sha256, count:($policy[0].entries | length)}}
       end)' \
   > "$result"

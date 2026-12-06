@@ -225,6 +225,28 @@ publish requires its own successful pack, the integration jobs and the
 [v2.0.0 release checks](#v200-release-checks-5557). All prerequisites accept
 tags. Production publish accepts only semantic version tags and excludes all branches.
 
+## v2.1.0 pack comparison (#5588)
+
+Each ordinary `orb-tools/pack` job runs the 2.1.0 self-test, then compares
+its own `dist/orb_source.tar.gz` member `./orb.yml` with the 2.0.0 Registry
+source adopted in #5584. The record binds that source to the 2.1.0 empty
+difference list. Both executors (`default`, `python`) and both commands
+(`execute`, `install`) must match in full, and the set of public jobs must be
+empty. See [contract §24.4](../docs/python-install-contract.md#244-comparing-the-two-packs-for-210).
+
+In each job's `packed-orb-structure` artifacts, open
+`baseline-self-test-2.1.0-<purpose>.json` for the individual cases and
+`baseline-<purpose>.json` for the subsequent archive comparison.
+`<purpose>` is `injection` in setup and `publication` in continuation.
+The second report identifies the first by SHA-256 and records the commit,
+pipeline ID, job URL, archive/member hashes, public names and definition differences.
+
+To run the isolated cases locally with Bash, jq and Mike Farah's yq v4:
+
+```bash
+bash .circleci/test-compare-baseline.sh local /tmp/ansible-lint-pack-evidence 2.1.0
+```
+
 ## v2.0.0 pack jobs and continuation (#5554)
 
 Both pack jobs run the following post-steps in order on their own

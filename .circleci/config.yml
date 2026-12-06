@@ -28,15 +28,17 @@ workflows:
                 name: Verify the actual injection archive preserves the exit code
                 command: bash .circleci/verify-packed-orb.sh dist/orb_source.tar.gz injection
             - run:
-                name: Run the 2.0.0 self-test for the injection pack
-                command: >-
-                  bash .circleci/test-compare-baseline.sh injection
-                  /tmp/ansible-lint-pack-evidence 2.0.0
-            - run:
-                name: Compare the injection pack with the 1.1.0 baseline and six adopted changes
+                name: Run the 2.1.0 self-test for the injection pack
                 environment:
                   PACK_PIPELINE_ID: << pipeline.id >>
-                command: bash .circleci/verify-packed-baseline.sh dist/orb_source.tar.gz injection
+                command: >-
+                  bash .circleci/test-compare-baseline.sh injection
+                  /tmp/ansible-lint-pack-evidence 2.1.0
+            - run:
+                name: Check the injection pack for zero public differences from 2.0.0
+                environment:
+                  PACK_PIPELINE_ID: << pipeline.id >>
+                command: bash .circleci/verify-packed-baseline.sh dist/orb_source.tar.gz injection 2.1.0
             - run:
                 name: Verify the actual injection archive holds this commit's install command
                 command: bash .circleci/verify-packed-install.sh dist/orb_source.tar.gz injection
