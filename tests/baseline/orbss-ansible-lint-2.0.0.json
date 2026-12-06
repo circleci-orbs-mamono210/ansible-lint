@@ -1,0 +1,56 @@
+{
+  "record_version": 1,
+  "ticket": 5584,
+  "purpose": "Published 2.0.0 baseline and empty expected difference list for orbss/ansible-lint@2.1.0 under sections 5.6 and 24.4 of docs/python-install-contract.md.",
+  "orb": "orbss/ansible-lint",
+  "version": "2.0.0",
+  "target_release": "2.1.0",
+  "registry": {
+    "version_id": "ed1b2f76-a2f0-4c1c-999b-81acc068fb2a",
+    "published_at": "2026-11-29T13:27:26.681Z"
+  },
+  "git": {
+    "tag": "v2.0.0",
+    "tag_type": "lightweight",
+    "commit": "3e54f847805853bf588d20d5874675d21cf3b958",
+    "repository_tree": "270a74e667b8d5381904fb4fa21195fe740a1420",
+    "orb_source_tree": "0a6eb6249aa51ea57d01147faebea9f9c324c894"
+  },
+  "expected": {
+    "size_bytes": 41257,
+    "sha256": "c594b42603c84af25e0784ddd7498d48c4d1408b50b35ae44b81daafd7eab15d",
+    "value_sources": [
+      "Redmine project 319, #5558 journal 11448, C5 (Registry source of 2.0.0)."
+    ]
+  },
+  "stored_copy": {
+    "path": "tests/baseline/orbss-ansible-lint-2.0.0.yml",
+    "size_bytes": 41257,
+    "sha256": "c594b42603c84af25e0784ddd7498d48c4d1408b50b35ae44b81daafd7eab15d"
+  },
+  "retrieval": {
+    "saved_at": "2026-12-04T12:39:12+00:00",
+    "source": "https://circleci.com/graphql-unstable",
+    "method": "Requested orbVersion(orbVersionRef: \"orbss/ansible-lint@2.0.0\"). Encoded the decoded source string as UTF-8 without altering newlines. Compared the saved bytes with the size and SHA-256 in the publication record."
+  },
+  "ci_reference": {
+    "expected_differences": "tests/baseline/expected-differences-2.0.0-to-2.1.0.json",
+    "comparison_targets": [
+      "executors.default",
+      "executors.python",
+      "commands.execute",
+      "commands.install"
+    ],
+    "public_names": {
+      "executors": [
+        "default",
+        "python"
+      ],
+      "commands": [
+        "execute",
+        "install"
+      ],
+      "jobs": []
+    }
+  }
+}

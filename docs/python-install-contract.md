@@ -1139,3 +1139,115 @@ entry and one commit can cover both decisions. If a 1.x maintenance release
 is published first, use its publication record to establish the baseline
 and expected differences again and record their adoption before comparing
 the 2.0.0 candidate.
+
+## 24. Public contract for 2.1.0
+
+### 24.1 Standard conditions and dependency installation
+
+The role name resolution guarantees in section 24.2 apply on both standard
+paths. Use the default image of the `default` executor with `checkout` then
+`execute`, or the default image of the `python` executor with `checkout`,
+`install`, then `execute`. Run from the root of the checked-out project with
+lint dependency installation enabled and the required dependency sources
+reachable. At lint startup all four variables below must be unset. A variable
+set to an empty string counts as set.
+
+- `ANSIBLE_HOME`
+- `ANSIBLE_LIBRARY`
+- `ANSIBLE_ROLES_PATH`
+- `ANSIBLE_COLLECTIONS_PATH`
+
+Section 23.1 continues to govern the Orb's pre-install steps. Both
+`molecule_role_test` and `molecule_playbook_test` are independent booleans
+with default `false`. Omitting a key or setting it to `false` disables its
+corresponding Orb installation. When both are `true`, the Orb installs the
+consumer role first and the roles from `roles/requirements.yml` second. With
+any combination it then processes each matching `molecule/*/requirements.yml`.
+It finally runs `ansible-lint` without arguments and propagates its actual
+exit code, including a nonzero exit.
+
+### 24.2 Role resolution during lint
+
+| Consumer configuration | Guarantee on either standard path |
+| --- | --- |
+| Playbook with both keys omitted | Lint fetches the external role declared in `roles/requirements.yml` and resolves the playbook's reference to that role. |
+| Standalone role with both keys omitted | When a scenario refers to the role by its valid `namespace.role_name`, lint resolves the name to the consumer's own checkout. |
+| Standalone role with `molecule_role_test: true` | The Orb pre-installs the consumer's role from `CIRCLE_REPOSITORY_URL` at `CIRCLE_SHA1`. Lint resolves the short name matching the repository name to that installed role at that revision. |
+
+For the namespaced case, the project's root `meta/main.yml` must supply a
+valid `galaxy_info.role_name`. The namespace comes from `galaxy_info.namespace`
+or a valid `galaxy_info.author` without whitespace. The resulting name must
+pass the standard environment's default role-name check and match the name
+used by the scenario. A short-name alias for the checkout is outside the
+omitted-key guarantee.
+
+Setting `molecule_playbook_test: true` guarantees the Orb installs the
+external roles from `roles/requirements.yml` before lint starts (section
+23.1). That flag adds no guarantee about name resolution during lint.
+Custom search paths, effective offline mode, and arbitrary custom images
+are outside all three name resolution guarantees. For every configuration,
+role placement and reuse by later steps are outside the contract. The kinds,
+counts, and wording of lint findings are also outside the guarantee.
+
+### 24.3 Release type and environment updates
+
+Version 2.1.0 is a **minor** release. It adds the three backward-compatible
+name resolution guarantees while preserving existing calls and pre-install
+behavior. Consumers may keep their explicit flags.
+
+When a default executor image or the fixed tool set used by `install` changes,
+rerun both omitted-key cases and the short-name control pair on each affected
+path. For the control pair, use the same candidate, consumer role commit,
+and short-name scenario, starting each run clean. Verify the missing short
+name with both keys omitted for this fixture. With `molecule_role_test: true`,
+verify that lint resolves the short name to the pre-installed role whose
+revision equals the consumer's `CIRCLE_SHA1`. Use the existing explicit
+playbook regression to verify installation before lint starts.
+
+Under section 14.1 an environment update that preserves the existing contract,
+including these guarantees, is minor. If it loses a guarantee, defer the
+update or handle it as a major release.
+
+### 24.4 Comparing the two packs for 2.1.0
+
+The preceding published version is `orbss/ansible-lint@2.0.0`. Its
+[Registry source](../tests/baseline/orbss-ansible-lint-2.0.0.yml) is
+41,257 bytes with SHA-256
+`c594b42603c84af25e0784ddd7498d48c4d1408b50b35ae44b81daafd7eab15d`.
+Tag `v2.0.0` points to commit
+`3e54f847805853bf588d20d5874675d21cf3b958`
+(Redmine #5558, journal 11448, C5).
+
+The [identity record](../tests/baseline/orbss-ansible-lint-2.0.0.json)
+binds the baseline version `2.0.0` and target release `2.1.0` to the path
+of the [expected differences](../tests/baseline/expected-differences-2.0.0-to-2.1.0.json).
+That file contains the empty JSON array `[]`. A file adopted for a different
+version pair does not satisfy this condition, even if it also contains `[]`.
+
+Before each comparison, verify the saved source's size and SHA-256 under
+sections 5.3 and 5.6. For the setup injection pack and the continuation
+publication pack, read `./orb.yml` from each job's own
+`dist/orb_source.tar.gz`. Each pack must match the following public names
+as sets, by kind, and the complete definitions of the four named elements.
+
+| Kind | Public names in 2.0.0 and required in each pack |
+| --- | --- |
+| Executors | `default`, `python` |
+| Commands | `execute`, `install` |
+| Jobs | Empty set (0 public jobs) |
+
+Use the parsed YAML equality rule in section 5.4. Mapping key order and
+comments are ignored. All four definitions must otherwise match in full,
+including scalar types, parameter defaults, sequence order, and the values
+and trailing newlines of embedded scripts. Any added or missing public name
+or any definition difference fails that pack. Public examples and Orb-level
+metadata are outside this four-definition comparison.
+
+Record the adoption of the three baseline files in Redmine #5584 with each
+path, the adoption date, and their full adoption commit SHA (section 5.6).
+Record adoption of this contract with its path, sections 24.1 to 24.4, the
+adoption date, and its full contract commit SHA (section 20.3). Identify both
+decisions even if they use the same commit. If another version is published
+as the predecessor before 2.1.0, use its publication record to establish
+and adopt the baseline and expected differences again under section 5.6.
+Apply section 20.3 to the corresponding contract change.
