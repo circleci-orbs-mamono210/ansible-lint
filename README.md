@@ -15,10 +15,11 @@ offers two ways to provide the tools:
 Both support optional role installation for repositories that use Molecule
 requirements.
 
-The usage examples target `orbss/ansible-lint@2.0.0`. Use them once that
-version is published in the [Orb registry](https://circleci.com/developer/orbs/orb/orbss/ansible-lint).
-For existing configurations, see [Updating from 1.1.0 to 2.0.0](#updating-from-110-to-200).
-Release status is recorded in the [changelog](CHANGELOG.md).
+The usage examples target `orbss/ansible-lint@2.1.0` for use after publication.
+When upgrading from 2.0.0, you can change just the Orb version and keep your
+existing `execute` calls. Switching to the parameter-free form is optional.
+See the [changelog](CHANGELOG.md) and the [Orb registry](https://circleci.com/developer/orbs/orb/orbss/ansible-lint).
+For configurations on 1.1.0, see the [2.0.0 migration guide](#updating-from-110-to-200).
 
 ## Usage
 
@@ -33,28 +34,31 @@ Release status is recorded in the [changelog](CHANGELOG.md).
 | Job time | No installation step | Longer by the time `install` takes |
 | Available from | 1.0.0 | 1.1.0 |
 
-You can keep your current executor and step order when updating to 2.0.0.
+Both standard paths use the executor's default image and run from the root of
+the checked-out project. With both flags omitted, the entire lint call is
+`- ansible-lint/execute`. Keep `checkout` on both paths and `install` on the
+Python path.
 
 A job uses one path. Do not add `install` to a job on the `default` executor:
 `install` rejects that image (see [Failures](#failures)).
 
 ### Default executor path
 
-This `.circleci/config.yml` installs the current repository as an Ansible role before linting.
+This `.circleci/config.yml` uses the tools in the default image and omits both
+role installation flags.
 
 ```yaml
 version: 2.1
 
 orbs:
-  ansible-lint: orbss/ansible-lint@2.0.0
+  ansible-lint: orbss/ansible-lint@2.1.0
 
 jobs:
   lint:
     executor: ansible-lint/default
     steps:
       - checkout
-      - ansible-lint/execute:
-          molecule_role_test: true
+      - ansible-lint/execute
 
 workflows:
   lint:
@@ -62,28 +66,10 @@ workflows:
       - lint
 ```
 
-Both command parameters default to `false`. A `molecule/` directory is not
-required for normal linting. Lint configuration and file discovery follow
-`ansible-lint` in the current working directory. `execute` does not add lint
-arguments and does not install `ansible-lint` into an arbitrary executor: the
-executor must already provide the tools. The separate `install` command of the
-python executor path installs them, and only on verified images.
-
-Calling the command on its own uses the defaults for both keys.
-
-```yaml
-- ansible-lint/execute
-```
-
-For a playbook repository with `roles/requirements.yml`, use:
-
-```yaml
-- ansible-lint/execute:
-    molecule_playbook_test: true
-```
-
-These options install roles before linting. They do not run Molecule tests.
-The [source example](src/examples/example.yml) shows the role-repository case.
+Both parameters default to `false`. The final command is `ansible-lint` with
+no arguments. Lint discovers its configuration and files in the current
+working directory. A `molecule/` directory is optional.
+[Default executor example](src/examples/example.yml)
 
 ### Python executor path
 
@@ -93,7 +79,7 @@ Add this to `.circleci/config.yml` instead:
 version: 2.1
 
 orbs:
-  ansible-lint: orbss/ansible-lint@2.0.0
+  ansible-lint: orbss/ansible-lint@2.1.0
 
 jobs:
   lint-with-install:
@@ -109,11 +95,9 @@ workflows:
       - lint-with-install
 ```
 
-`install` prepares the tools for the later steps of the same job, and
-`execute` then works as in the default executor path. For role and playbook
-repositories, pass `molecule_role_test: true` or `molecule_playbook_test: true`
-to `execute` as shown above. The [source example](src/examples/lint-with-install.yml)
-shows the normal case.
+`install` prepares the tools in the same job. The following `execute` step
+uses the same defaults and role selection as on the default executor.
+[Python executor example](src/examples/lint-with-install.yml)
 
 A job can also write the same verified image digest in its own `docker` section
 instead of using the executor:
@@ -135,6 +119,44 @@ also supported. Each `install` downloads the tool set from PyPI, so the job
 needs network access and takes longer; this path does not promise faster jobs.
 See [How install works](#how-install-works) for the requirements, effects, and
 limits.
+
+### Choosing role parameters
+
+Choose the call that matches how your playbook or Molecule scenario refers
+to the role. The table applies to both executor paths under the
+[standard conditions](#compatibility-and-image-updates).
+
+| Your project | What to pass to `execute` | What happens |
+| --- | --- | --- |
+| A playbook uses an external role listed in `roles/requirements.yml`, for example `mamono210.epel`. | Omit both keys. | Lint fetches the declared role and resolves the playbook's reference to it. |
+| A standalone role's scenario uses its own `namespace.role_name`, for example `mamono210.omitted_self`. | Omit both keys. | Lint resolves that name to the checked-out project. |
+| A standalone role's scenario uses the repository name alone, for example `epel`. | Keep `molecule_role_test: true`. | The Orb installs the role from `CIRCLE_REPOSITORY_URL` at `CIRCLE_SHA1` before lint. Lint resolves the short name to that installed revision. |
+| A playbook needs its external roles installed **before** lint starts. | Set `molecule_playbook_test: true`. | The Orb installs the roles in `roles/requirements.yml` before lint. This flag guarantees only that installation. |
+
+For a namespaced self-reference, the root `meta/main.yml` must supply a valid
+`galaxy_info.role_name` and a namespace from `galaxy_info.namespace` or a
+valid, whitespace-free `galaxy_info.author`. The resulting name must pass the
+default role-name check and match the scenario's reference.
+
+For example, the `epel` repository can have the namespaced name
+`mamono210.epel`. If its scenario uses the short name `epel`, keep this call.
+
+```yaml
+- ansible-lint/execute:
+    molecule_role_test: true
+```
+
+For a playbook that needs the external roles installed before lint, use this call.
+
+```yaml
+- ansible-lint/execute:
+    molecule_playbook_test: true
+```
+
+The flags are independent. With both enabled, the Orb installs the current
+role first and the playbook dependencies second. With any combination it then
+installs each matching `molecule/*/requirements.yml` before running lint.
+Use a separate step to run Molecule tests.
 
 ## Public API
 
@@ -500,6 +522,28 @@ with the following declared contract:
   a verified image without changing a default is a **minor** release.
 - Other compatible bug fixes that update neither default environment can be
   patch releases. Incompatible public API changes require a major release.
+
+From 2.1.0, both standard paths guarantee the three lint-time lookups in
+[Choosing role parameters](#choosing-role-parameters). With both flags
+omitted, lint can resolve a declared external role or the checkout's valid
+namespaced role name. With `molecule_role_test: true`, lint can resolve the
+repository short name to the pre-installed role at the consumer commit.
+
+Use the default image of either executor, run from the checked-out project
+root, and enable lint dependency installation with its sources reachable
+online. At lint startup, leave `ANSIBLE_HOME`, `ANSIBLE_LIBRARY`,
+`ANSIBLE_ROLES_PATH`, and `ANSIBLE_COLLECTIONS_PATH` unset. An empty string
+counts as set. Custom search paths, effective offline mode, and arbitrary
+custom images fall outside these guarantees. Across all configurations, role
+placement and reuse in later steps are outside the contract.
+[2.1.0 compatibility contract](docs/python-install-contract.md#24-public-contract-for-210)
+
+When a default image or the pinned `install` tool set changes, repeat both
+omitted-key cases on each affected path. Also run the same short-name scenario
+twice on clean checkouts of the same consumer commit. Confirm the missing
+short name with both keys omitted and the installed role at `CIRCLE_SHA1`
+with `molecule_role_test: true`. The explicit playbook regression checks
+installation before lint.
 
 The default environments of the two paths can be updated independently, in the
 same release or in different releases. If the update of one path fails

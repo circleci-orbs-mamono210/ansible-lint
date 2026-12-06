@@ -1,12 +1,14 @@
 ---
 description: >
-  Install the pinned tool set with the python executor, then lint the
-  checked-out repository using the default execute parameters.
-  Use this example after orbss/ansible-lint@2.0.0 is published.
+  Install the pinned tools on the python executor, then lint the checkout
+  with both flags omitted. Use this form for a playbook with roles in
+  roles/requirements.yml or a standalone role whose scenario uses its
+  namespace.role_name. Use this example after orbss/ansible-lint@2.1.0
+  is published.
 usage:
   version: 2.1
   orbs:
-    ansible-lint: orbss/ansible-lint@2.0.0
+    ansible-lint: orbss/ansible-lint@2.1.0
   jobs:
     lint-with-install:
       executor: ansible-lint/python

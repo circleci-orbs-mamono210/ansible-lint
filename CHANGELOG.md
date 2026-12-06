@@ -7,6 +7,36 @@ with the compatibility and image-update policy in [README.md](README.md).
 
 ## [Unreleased]
 
+### Added
+
+- **2.1.0 (minor)** adds three compatible guarantees for role lookup during
+  lint on both standard executor paths. With both `execute` flags omitted,
+  lint fetches an external role declared in `roles/requirements.yml` and
+  resolves its name in a playbook, or resolves a standalone role's valid
+  `namespace.role_name` to its own checkout. For a scenario using the
+  repository short name, keep `molecule_role_test: true`. Lint then resolves
+  it to the role installed from the consumer repository at `CIRCLE_SHA1`.
+- These guarantees apply on the default images, from the checked-out project
+  root, online with dependency installation enabled and its sources reachable.
+  At lint startup, `ANSIBLE_HOME`, `ANSIBLE_LIBRARY`, `ANSIBLE_ROLES_PATH`,
+  and `ANSIBLE_COLLECTIONS_PATH` must be unset. Empty values count as set.
+  `molecule_playbook_test: true` guarantees only the external role installation
+  before lint. Role placement and reuse by later steps are outside the contract
+  in every configuration. A default image or pinned tool-set update rechecks
+  the two omitted-key cases and the short-name omitted/explicit pair on each
+  affected path. [Compatibility and image updates](README.md#compatibility-and-image-updates)
+
+### Changed
+
+- The README and both public examples now show the parameter-free `execute`
+  call first. Existing 2.0.0 calls, including explicit pre-install flags, stay
+  compatible. Adopting the shorter form is optional.
+
+<!-- Before tagging v2.1.0, move these entries under [2.1.0] with the actual
+release date. If 2.0.0 is the preceding release, add the [2.1.0] comparison
+v2.0.0...v2.1.0 and move [Unreleased] to v2.1.0...HEAD. Verify the final
+main commit, including the consumer role checks, if finalization changes it. -->
+
 ## [2.0.0] - 2026-11-29
 
 ### Changed

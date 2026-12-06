@@ -1,18 +1,19 @@
 ---
 description: >
-  Lint an Ansible role repository with the default executor.
-  Use this example after orbss/ansible-lint@2.0.0 is published.
+  Lint the checked-out project on the default executor with both flags
+  omitted. Use this form for a playbook with roles in roles/requirements.yml
+  or a standalone role whose scenario uses its namespace.role_name.
+  Use this example after orbss/ansible-lint@2.1.0 is published.
 usage:
   version: 2.1
   orbs:
-    ansible-lint: orbss/ansible-lint@2.0.0
+    ansible-lint: orbss/ansible-lint@2.1.0
   jobs:
     execute-ansible-lint:
       executor: ansible-lint/default
       steps:
         - checkout
-        - ansible-lint/execute:
-            molecule_role_test: true
+        - ansible-lint/execute
   workflows:
     use-my-orb:
       jobs:
