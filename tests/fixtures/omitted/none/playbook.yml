@@ -1,0 +1,8 @@
+---
+- name: Lint a playbook without role dependencies
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Identify the dependency-free input
+      ansible.builtin.debug:
+        msg: Omitted-parameter control

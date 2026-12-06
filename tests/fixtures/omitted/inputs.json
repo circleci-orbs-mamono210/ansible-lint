@@ -1,0 +1,30 @@
+{
+  "external": {
+    "path": "tests/fixtures/omitted/external",
+    "tree": "90fd899c7fb1449bceee26c8c002bce26a0da4bf",
+    "commit": "b2cd3374af7bc58c69d79d3c084556144e760789",
+    "playbook": "playbook.yml",
+    "role": "mamono210.epel"
+  },
+  "self": {
+    "path": "tests/fixtures/omitted/self",
+    "tree": "f6a8b20ecbb15843bf54af40f79fb32a4469fd69",
+    "commit": "4387f8d1c068b78dc8717c2fd58d0bf09e96927a",
+    "playbook": "molecule/default/converge.yml",
+    "role": "mamono210.omitted_self"
+  },
+  "scenario": {
+    "path": "tests/fixtures/omitted/scenario",
+    "tree": "868a76dba2ad1fda59aa4515bd8d9906ab0e19d4",
+    "commit": "31c5d18ec3a5cf8fc871b1094e8f609dd4acc57b",
+    "playbook": "molecule/default/converge.yml",
+    "role": "mamono210.scenario_epel"
+  },
+  "none": {
+    "path": "tests/fixtures/omitted/none",
+    "tree": "d86342488ef95a8c5d7a184efb6be2b056a1e7ba",
+    "commit": "a03b5770985365d90d46c563e07984b41c98641d",
+    "playbook": "playbook.yml",
+    "role": null
+  }
+}

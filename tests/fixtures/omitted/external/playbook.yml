@@ -1,0 +1,6 @@
+---
+- name: Resolve the external EPEL dependency
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - mamono210.epel

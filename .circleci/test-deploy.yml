@@ -9,6 +9,40 @@ filters: &filters
     only: /.*/
 
 commands:
+  prepare-omitted:
+    parameters:
+      route:
+        type: string
+      case:
+        type: string
+    steps:
+      - attach_workspace:
+          at: /tmp/omitted-inputs
+      - run:
+          name: Check out the pinned input and inventory the clean role paths
+          environment:
+            OMITTED_PIPELINE_ID: << pipeline.id >>
+          command: >-
+            python3 /tmp/omitted-orb/.circleci/omitted-roles/check.py prepare
+            << parameters.case >> << parameters.route >> /tmp/omitted-evidence /tmp/omitted-inputs/omitted-pack
+  verify-omitted:
+    parameters:
+      receipt:
+        type: string
+    steps:
+      - run:
+          name: Remove the observer and check the actual lint and Galaxy evidence
+          when: always
+          command: |
+            python3 /tmp/omitted-orb/.circleci/omitted-roles/check.py cleanup /tmp/omitted-evidence
+            python3 /tmp/omitted-orb/.circleci/omitted-roles/check.py verify /tmp/omitted-evidence
+      - store_artifacts:
+          path: /tmp/omitted-evidence
+          destination: omitted-roles
+      - persist_to_workspace:
+          root: /tmp/omitted-evidence
+          paths:
+            - << parameters.receipt >>
   prepare-integration:
     parameters:
       case:
@@ -129,6 +163,69 @@ commands:
             /tmp/ansible-lint-orb-source << parameters.scenario >>
 
 jobs:
+  omitted-pack:
+    executor: ansible-lint/default
+    steps:
+      - checkout
+      - run:
+          name: Identify the ordinary injection pack and the actual continuation config
+          environment:
+            OMITTED_PIPELINE_ID: << pipeline.id >>
+          command: python3 .circleci/omitted-roles/evidence.py pack /tmp/omitted-inputs/omitted-pack
+      - store_artifacts:
+          path: /tmp/omitted-inputs/omitted-pack
+          destination: omitted-pack
+      - persist_to_workspace:
+          root: /tmp/omitted-inputs
+          paths:
+            - omitted-pack
+  omitted-default:
+    executor: ansible-lint/default
+    working_directory: /tmp/omitted-input-project
+    parameters:
+      case:
+        type: enum
+        enum: [external, self, scenario, none]
+    steps:
+      - checkout:
+          path: /tmp/omitted-orb
+      - prepare-omitted:
+          route: default
+          case: << parameters.case >>
+      - ansible-lint/execute
+      - verify-omitted:
+          receipt: omitted-default-<< parameters.case >>.json
+  omitted-python:
+    executor: ansible-lint/python
+    working_directory: /tmp/omitted-input-project
+    parameters:
+      case:
+        type: enum
+        enum: [external, self, scenario, none]
+    steps:
+      - checkout:
+          path: /tmp/omitted-orb
+      - ansible-lint/install
+      - prepare-omitted:
+          route: python
+          case: << parameters.case >>
+      - ansible-lint/execute
+      - verify-omitted:
+          receipt: omitted-python-<< parameters.case >>.json
+  omitted-results:
+    executor: ansible-lint/default
+    steps:
+      - checkout
+      - attach_workspace:
+          at: /tmp/omitted-inputs
+      - run:
+          name: Bind all eight jobs and the two scenario controls to the same pack
+          environment:
+            OMITTED_PIPELINE_ID: << pipeline.id >>
+          command: python3 .circleci/omitted-roles/evidence.py aggregate /tmp/omitted-inputs /tmp/omitted-results
+      - store_artifacts:
+          path: /tmp/omitted-results
+          destination: omitted-results
   validate-execute-config:
     executor: ansible-lint/default
     steps:
@@ -575,6 +672,67 @@ jobs:
 workflows:
   test-deploy:
     jobs:
+      - omitted-pack:
+          filters: *filters
+      - omitted-default:
+          name: omitted-default-external
+          case: external
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-default:
+          name: omitted-default-self
+          case: self
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-default:
+          name: omitted-default-scenario
+          case: scenario
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-default:
+          name: omitted-default-none
+          case: none
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-python:
+          name: omitted-python-external
+          case: external
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-python:
+          name: omitted-python-self
+          case: self
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-python:
+          name: omitted-python-scenario
+          case: scenario
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-python:
+          name: omitted-python-none
+          case: none
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-results:
+          requires:
+            - omitted-default-external
+            - omitted-default-self
+            - omitted-default-scenario
+            - omitted-default-none
+            - omitted-python-external
+            - omitted-python-self
+            - omitted-python-scenario
+            - omitted-python-none
+          filters: *filters
       - normal-test:
           filters: *filters
       - role-test:
@@ -675,6 +833,7 @@ workflows:
                         and .pipeline_id == $pipeline and .pack.archive_sha256 == $archive)
                     ' confirmed-execute-config.json > /dev/null
           requires:
+            - omitted-results
             - orb-tools/pack
             - validate-execute-config
             - verify-execute-config-evidence

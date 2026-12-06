@@ -1,0 +1,6 @@
+---
+- name: Resolve the dependency installed for this scenario
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - mamono210.scenario_epel

@@ -1,0 +1,9 @@
+---
+galaxy_info:
+  namespace: mamono210
+  role_name: omitted_self
+  author: mamono210
+  description: Identify the checked-out role in the omitted-parameter test.
+  license: MIT
+  min_ansible_version: "2.16"
+dependencies: []

@@ -1,0 +1,6 @@
+---
+- name: Resolve the checked-out role by its namespaced name
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - mamono210.omitted_self

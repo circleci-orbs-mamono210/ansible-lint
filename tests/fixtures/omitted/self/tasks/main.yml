@@ -1,0 +1,4 @@
+---
+- name: Identify the checked-out role
+  ansible.builtin.debug:
+    msg: Omitted-parameter self role
