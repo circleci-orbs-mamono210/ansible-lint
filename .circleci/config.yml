@@ -81,7 +81,7 @@ workflows:
           orb_name: ansible-lint
           post-steps:
             - run:
-                name: Verify the RC010 result for this candidate
+                name: Verify RC010, tagged RC011 and both exact example versions
                 when: always
                 environment:
                   REVIEW_PIPELINE_ID: << pipeline.id >>

@@ -113,9 +113,11 @@ def workflow_calls_consumer(config):
     return config.get("workflows", {}).get("verify", {}).get("jobs") == ["consumer"]
 
 
-def compile_config(config):
+def compile_config(config, *, pipeline_values=None):
     # Only the fixture is sent. urllib does not load CircleCI CLI credentials.
     payload = {"data": {"attributes": {"config": config}}}
+    if pipeline_values is not None:
+        payload["data"]["attributes"]["pipeline_values"] = pipeline_values
     request = Request(ENDPOINT, data=json.dumps(payload).encode(),
                       headers={"Content-Type": "application/json", "Accept": "application/json"})
     try:

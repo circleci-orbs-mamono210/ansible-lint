@@ -310,6 +310,24 @@ jobs:
           root: /tmp/execute-config-input
           paths:
             - confirmed-execute-config.json
+  release-gate:
+    executor: ansible-lint/default
+    steps:
+      - checkout
+      - attach_workspace:
+          at: /tmp/release-inputs
+      - run:
+          name: Check the tag configuration, evidence and every required job
+          environment:
+            RELEASE_PIPELINE_ID: << pipeline.id >>
+          command: python3 .circleci/release_gate.py /tmp/release-inputs /tmp/release-gate
+      - store_artifacts:
+          path: /tmp/release-gate
+          destination: release-gate
+      - persist_to_workspace:
+          root: /tmp/release-gate
+          paths:
+            - release-gate.json
   normal-test:
     executor: ansible-lint/default
     working_directory: /tmp/ansible-lint-case
@@ -906,6 +924,11 @@ workflows:
             - python-explicit-image-test
             - default-install-test
           filters: *filters
+      - release-gate:
+          requires:
+            - runtime-regression
+            - verify-execute-config-evidence
+          filters: *filters
       - orb-tools/publish:
           orb_name: orbss/ansible-lint
           vcs_type: << pipeline.project.type >>
@@ -928,7 +951,16 @@ workflows:
                       length == 1 and (.[0] | .result == "passed" and .commit == $commit
                         and .pipeline_id == $pipeline and .pack.archive_sha256 == $archive)
                     ' confirmed-execute-config.json > /dev/null
+                  jq -es --arg commit "${CIRCLE_SHA1:?}" --arg pipeline "${CONFIG_PIPELINE_ID:?}" \
+                    --arg workflow "${CIRCLE_WORKFLOW_ID:?}" --arg tag "${CIRCLE_TAG:?}" \
+                    --arg archive "${archive_hash%% *}" '
+                      length == 1 and (.[0] | .result == "passed" and .commit == $commit
+                        and .pipeline_id == $pipeline and .workflow == $workflow
+                        and .event_tag == $tag and .target_tag == $tag
+                        and .review.rc011 == "passed" and .archive_sha256 == $archive)
+                    ' release-gate.json > /dev/null
           requires:
+            - release-gate
             - runtime-regression
             - omitted-results
             - orb-tools/pack

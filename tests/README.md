@@ -937,3 +937,34 @@ installed revisions and both pack checks after the candidate is pushed.
 README/CHANGELOG. #5503 verifies the same commit and all gates in the release
 candidate/tag pipelines. Documentation of this test design is not a completed
 CircleCI run, a Redmine handoff registration or production publication.
+
+## v2.1.0 release candidate verification (#5592)
+
+Run the Orb pipeline on the complete candidate, including README, both usage
+examples and CHANGELOG. In the continuation, the release-gate job checks
+the two workflows and their source artifacts. Its release-gate artifact contains
+the full SHA, adoption and document hashes, compiled setup and continuation for
+v2.1.0, tag filters, job dependencies, step names and individual failure cases.
+The branch review records RC010 and the exact references in both examples.
+On a production tag, the JUnit report must also show an executed, passing RC011.
+The publish pre-step reads the receipt from its own workflow and checks the
+actual tag, revision, pipeline and publication archive before invoking publish.
+
+For the independent consumer check, download short-name/epel-5587.zip from
+the **omitted-pack job of that same Orb pipeline**. Extract it in the root of
+the epel repository on branch 5587, commit the changes and push. Wait for all
+four short-name jobs. From the candidate Orb checkout, run the command below
+with the two full Git SHAs and the two CircleCI pipeline numbers. It uses the
+public CI evidence, the consumer's actual configuration and its installed tree.
+
+    python3 .circleci/release_decision.py \
+      --orb-commit "$ORB_COMMIT" --orb-pipeline "$ORB_PIPELINE" \
+      --role-commit "$EPEL_COMMIT" --role-pipeline "$EPEL_PIPELINE" \
+      > release-decision.json
+
+Keep this JSON with the candidate's evidence for the human approving release.
+It records a UTC verification time, the original job URLs, both pack identities,
+the four actual lint exits and the decisions for individually changed controls.
+An eligible candidate has exit 0 from this command. Missing, failed or
+mismatched evidence produces a withheld decision and a nonzero exit.
+If the candidate SHA changes, rerun the Orb pipeline and use its consumer ZIP.

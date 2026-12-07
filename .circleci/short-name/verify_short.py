@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE.parent / "omitted-roles"))
 from verify import Finding, api, download, items, match, passed, select, sha, workflow
 from evidence import get_artifact, identify_member
 from bundle import ORB, base_config, files
-from role import CASES, REPO, ROUTES, TOOLS, URL, digest, job_name, member, validate
+from role import BEGIN, CASES, REPO, ROUTES, TOOLS, URL, digest, job_name, member, validate
 
 
 def fetch_pipeline(project, number, revision):
@@ -62,6 +62,24 @@ def producer(p, selected_workflow):
     return record, raw
 
 
+def check_member(caller, raw):
+    match(member(caller) == raw, "the epel pipeline executed a different inline Orb YAML")
+
+
+def test_changed_caller(caller, raw):
+    # Change the bytes inside the inline Orb while keeping the YAML semantics.
+    altered = caller.replace(BEGIN, BEGIN + b"    # simulated different member\n", 1)
+    check_member(caller, raw)
+    try:
+        check_member(altered, raw)
+    except Finding as error:
+        if error.status != "wrong-candidate":
+            raise
+        return {"input": "changed executed member", "decision": "withheld", "reason": str(error),
+                "observed_sha256": digest(raw), "changed_sha256": digest(member(altered))}
+    raise ValueError("accepted a different member in the consumer configuration")
+
+
 def deployed(p, raw, expected):
     revision = p["vcs"]["revision"]
     for name, data in expected.items():
@@ -70,9 +88,10 @@ def deployed(p, raw, expected):
     cfg = api(f"pipeline/{p['id']}/config")
     caller = cfg["source"].encode()
     match(
-        caller == expected[".circleci/config.yml"] and member(caller) == raw,
-        "the epel pipeline did not receive the indicated ordinary pack",
+        caller == expected[".circleci/config.yml"],
+        "the epel pipeline did not receive the indicated caller",
     )
+    check_member(caller, raw)
     source = json.loads(expected[".circleci/short-name/source.json"])
     compiled = yaml.safe_load(cfg["compiled"])
     actual_jobs = compiled["jobs"]
@@ -112,7 +131,7 @@ def deployed(p, raw, expected):
                 == {"PARAM_MOLECULE_ROLE_TEST": explicit, "PARAM_MOLECULE_PLAYBOOK_TEST": False},
                 name + ": unexpected command or compiled flags",
             )
-    return source
+    return source, caller
 
 
 def job_files(number):
@@ -192,13 +211,13 @@ def role_tree(revision):
     return {"git_tree_sha256": digest(tree), "files": len(blobs), "marker_blob": marker["sha"]}
 
 
-def run(args):
+def run(args, *, exercise_caller=False):
     orb = fetch_pipeline(ORB, args.orb_pipeline, args.orb_commit)
     role = fetch_pipeline(REPO, args.role_pipeline, args.role_commit)
     match(role["vcs"].get("branch") == "5587", "epel run must use its 5587 branch")
     record, raw = producer(orb, args.pack_workflow)
     expected = files(record, raw, base_config())
-    source = deployed(role, raw, expected)
+    source, caller = deployed(role, raw, expected)
     wf = workflow(role, "short-name-5587", args.role_workflow)
     passed(wf)
     jobs = items(f"workflow/{wf['id']}/job")
@@ -239,8 +258,10 @@ def run(args):
         producer=record,
         role_commit=args.role_commit,
         role_pipeline=args.role_pipeline,
+        role_pipeline_id=role["id"],
         role_workflow=wf["id"],
         jobs=results,
+        **({"caller_test": test_changed_caller(caller, raw)} if exercise_caller else {}),
     )
 
 

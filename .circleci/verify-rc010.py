@@ -1,41 +1,58 @@
-"""Require one executed, successful RC010 in the orb-tools review JUnit report."""
+"""Read the actual review JUnit and check both versioned public examples."""
 
 import json
 import os
+from pathlib import Path
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from pathlib import Path
+
+
+EXAMPLES = ("src/examples/example.yml", "src/examples/lint-with-install.yml")
+RULE = ("https://github.com/CircleCI-Public/orb-tools-orb/blob/"
+        "78fe512bb2b1355667ef0f53bb8e7518f519332c/src/scripts/review.bats")
+
+
+def junit(directory, code):
+    matches = [(report, case) for report in sorted(directory.glob("*.xml"))
+               for case in ET.parse(report).iter("testcase")
+               if case.get("name", "").startswith(code + ":")]
+    if len(matches) != 1:
+        raise ValueError(f"expected one {code} JUnit case, found {len(matches)}")
+    report, case = matches[0]
+    result = next((tag for tag in ("failure", "error", "skipped") if case.find(tag) is not None), "passed")
+    return {"junit": report.name, "test": case.get("name"), "result": result}
+
+
+def save(path, record):
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 
 def main(directory):
-    matches = []
-    for report in sorted(directory.glob("*.xml")):
-        for case in ET.parse(report).iter("testcase"):
-            if case.get("name", "").startswith("RC010:"):
-                matches.append((report, case))
-    if len(matches) != 1:
-        sys.exit(f"Expected one RC010 test result, found {len(matches)} in {directory}")
-
-    report, case = matches[0]
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if commit != os.environ["CIRCLE_SHA1"]:
-        sys.exit("Review checkout does not match the candidate commit")
-    result = next((tag for tag in ("failure", "error", "skipped") if case.find(tag) is not None), "passed")
-    evidence = {
-        "commit": commit,
-        "pipeline_id": os.environ["REVIEW_PIPELINE_ID"],
-        "job_url": os.environ["CIRCLE_BUILD_URL"],
-        "rule_source": "https://github.com/CircleCI-Public/orb-tools-orb/blob/"
-                       "78fe512bb2b1355667ef0f53bb8e7518f519332c/src/scripts/review.bats#L198-L229",
-        "junit": report.name,
-        "test": case.get("name"),
-        "result": result,
-    }
-    (directory / "rc010.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
-    print(f"RC010 {result} for {commit} ({report.name})")
-    if result != "passed":
-        sys.exit(1)
+        raise ValueError("review checkout differs from the candidate")
+    common = {"commit": commit, "pipeline_id": os.environ["REVIEW_PIPELINE_ID"],
+              "job_url": os.environ["CIRCLE_BUILD_URL"]}
+    rc010 = junit(directory, "RC010")
+    save(directory / "rc010.json", {**common, **rc010, "rule_source": RULE + "#L198-L229"})
+    tag = os.environ.get("CIRCLE_TAG") or ""
+    target = json.loads(Path("tests/baseline/orbss-ansible-lint-2.0.0.json").read_text())["target_release"]
+    release_event = bool(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag))
+    version = tag[1:] if release_event else target
+    refs = {name: subprocess.check_output(
+        ["yq", "-r", '.usage.orbs."ansible-lint"', name], text=True).strip() for name in EXAMPLES}
+    rc011 = junit(directory, "RC011")
+    ok = (rc010["result"] == "passed" and rc011["result"] == ("passed" if release_event else "skipped")
+          and all(ref == "orbss/ansible-lint@" + version for ref in refs.values()))
+    record = {**common, "event_tag": tag, "rc010": rc010["result"], "rc011": rc011["result"],
+              "rc011_junit": rc011, "rule_source": RULE + "#L231-L272",
+              "example_refs": refs, "version": version, "result": "passed" if ok else "failed"}
+    save(directory / "release-review.json", record)
+    print(json.dumps(record))
+    if not ok:
+        raise ValueError("release review or exact public example reference failed")
 
 
 if __name__ == "__main__":
