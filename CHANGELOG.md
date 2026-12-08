@@ -7,6 +7,8 @@ with the compatibility and image-update policy in [README.md](README.md).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-08
+
 ### Added
 
 - **2.1.0 (minor)** adds three compatible guarantees for role lookup during
@@ -31,11 +33,6 @@ with the compatibility and image-update policy in [README.md](README.md).
 - The README and both public examples now show the parameter-free `execute`
   call first. Existing 2.0.0 calls, including explicit pre-install flags, stay
   compatible. Adopting the shorter form is optional.
-
-<!-- Before tagging v2.1.0, move these entries under [2.1.0] with the actual
-release date. If 2.0.0 is the preceding release, add the [2.1.0] comparison
-v2.0.0...v2.1.0 and move [Unreleased] to v2.1.0...HEAD. Verify the final
-main commit, including the consumer role checks, if finalization changes it. -->
 
 ## [2.0.0] - 2026-11-29
 
@@ -226,7 +223,8 @@ The exact release commit and publication date are unconfirmed.
 The historical entries use published source differences and the corresponding
 implementation history. No historical tag or compare link is assumed.
 
-[Unreleased]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/tree/v1.0.0
