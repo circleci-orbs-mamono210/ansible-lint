@@ -8,8 +8,21 @@
 # A case passes only when the comparison ends with the expected exit status,
 # the expected category, and exactly the expected differing paths.
 #
-# Usage: test-compare-baseline.sh <purpose> [<evidence directory>] [1.1.0|2.0.0|2.1.0]
+# Usage: test-compare-baseline.sh <purpose> [<evidence directory>] [1.1.0|2.0.0|2.1.0|3.0.0]
 set -euo pipefail
+
+# The pack verifier reads this plan from the checked-out suite, independently
+# of the case count, IDs, expected exit statuses and success flags in the report.
+v3_plan() {
+  jq -nc '
+    def cases($status; $ids): $ids | split(" ") | map({id:., exit_status:$status});
+    cases(0; "A01 A02") + cases(21; "B01 B02") + cases(22; "B03 B04") + cases(20; "B05") +
+    cases(23; "L01 L02 L03 L04 L05 L06 L07 L08 L09 L10") +
+    cases(40; "L11 L12 D01 D02 D03 D04 D05 D06 D07 D08 D09 D10 D11") +
+    cases(40; "A-executors M-executors R-executors A-commands M-commands R-commands J01 J02") +
+    cases(30; "P01")'
+}
+if [ "${1:-}" = --v3-plan ]; then v3_plan; exit 0; fi
 
 purpose=${1:?injection, publication or local required}
 case "$purpose" in injection|publication|local) ;; *) exit 1 ;; esac
@@ -18,10 +31,20 @@ here=$(cd "$(dirname "$0")" && pwd)
 repository=$(dirname "$here")
 compare="$here/compare-baseline.sh"
 target_release=${3:-1.1.0}
+plan='[]'
+prototype='null'
 case "$target_release" in
   1.1.0) baseline_version=1.0.0; evidence_file="baseline-self-test-${purpose}.json" ;;
   2.0.0) baseline_version=1.1.0; evidence_file="baseline-self-test-2.0.0-${purpose}.json" ;;
   2.1.0) baseline_version=2.0.0; evidence_file="baseline-self-test-2.1.0-${purpose}.json" ;;
+  3.0.0)
+    if [ "$purpose" != local ]; then
+      : "${PACK_PIPELINE_ID:?CircleCI pipeline ID required}" "${CIRCLE_SHA1:?candidate commit required}" "${CIRCLE_BUILD_URL:?pack job URL required}"
+    fi
+    baseline_version=2.1.0
+    evidence_file="baseline-self-test-3.0.0-${purpose}.json"
+    plan=$(v3_plan)
+    ;;
   *) echo "unsupported target release: $target_release" >&2; exit 1 ;;
 esac
 record="tests/baseline/orbss-ansible-lint-${baseline_version}.json"
@@ -43,6 +66,26 @@ if [ "$target_release" = 2.0.0 ]; then
       -e 's/^\( *PARAM_MOLECULE_ROLE_TEST: \)<< parameters\.molecule-role-test >>$/\1<< parameters.molecule_role_test >>/' \
       -e 's/^\( *PARAM_MOLECULE_PLAYBOOK_TEST: \)<< parameters\.molecule-playbook-test >>$/\1<< parameters.molecule_playbook_test >>/' \
       "$repository/$copy" > "$positive"
+elif [ "$target_release" = 3.0.0 ]; then
+  # #5620 built this archive from a separate source patch, never from the list.
+  fixture=tests/fixtures/v3-prototype
+  build="$repository/$fixture/build.json"
+  archive="$repository/$fixture/orb_source.tar.gz"
+  inputs+=("$build" "$archive" "$repository/$fixture/src.patch" "$repository/$fixture/pack.py")
+  echo "2c35053a75ba0352180365b224f7a279f4d4a97d53074973264c52b9eddd0a1d  $build" | sha256sum -c -
+  check_fixture() {
+    jq -e --arg key "$1" --arg path "$2" --argjson size "$(wc -c < "$3")" \
+      --arg hash "$(sha256sum < "$3" | cut -d ' ' -f 1)" \
+      '.[$key] == {path:$path, size_bytes:$size, sha256:$hash}' "$build" > /dev/null ||
+      { echo "prototype differs from build.json: $2" >&2; exit 1; }
+  }
+  check_fixture changes "$fixture/src.patch" "$repository/$fixture/src.patch"
+  check_fixture generator "$fixture/pack.py" "$repository/$fixture/pack.py"
+  check_fixture archive "$fixture/orb_source.tar.gz" "$archive"
+  positive="$work/positive.yml"
+  tar -xOzf "$archive" ./orb.yml > "$positive"
+  check_fixture member ./orb.yml "$positive"
+  prototype=$(jq -c '{archive,member}' "$build")
 fi
 baseline_before=$(sha256sum "${inputs[@]}")
 # The tools of this job, shown first so that a failure names them.
@@ -66,6 +109,10 @@ begin() {
   cp "$repository/$copy" "$case_root/root/$copy"
   if [ "$target_release" != 1.1.0 ]; then cp "$repository/$list" "$case_root/root/$list"; fi
   cp "$positive" "$candidate"
+  if [ "$target_release" = 3.0.0 ]; then
+    cp "$archive" "$case_root/orb_source.tar.gz"
+    pack=no
+  fi
 }
 
 # Replace a text that occurs exactly once. The other bytes stay as they are.
@@ -93,7 +140,7 @@ edit_record() {
 
 category_of() {
   case "$1" in
-    0) if [ "$target_release" = 2.0.0 ]; then echo adopted-differences; else echo equal; fi ;;
+    0) case "$target_release" in 2.0.0|3.0.0) echo adopted-differences ;; *) echo equal ;; esac ;;
     20) echo baseline-record ;;
     21) echo baseline-missing ;;
     22) echo baseline-mismatch ;;
@@ -141,12 +188,14 @@ expect() {
       fi
     fi
   fi
-  if [ "$expected_status" -eq 0 ] && [ "$target_release" = 2.0.0 ]; then
+  if [ "$expected_status" -eq 0 ] && [[ "$target_release" = 2.0.0 || "$target_release" = 3.0.0 ]]; then
     # Positive evidence must identify all actual changes, including their values.
-    if ! jq -e --slurpfile plan "$case_root/root/$list" '
+    if ! jq -e --slurpfile plan "$case_root/root/$list" --arg target "$target_release" --arg baseline "$baseline_version" '
+      .target_release == $target and .baseline.version == $baseline and
       (.targets | length) == 4 and (.public_names | length) == 3 and
-      all(.public_names[]; .matches) and all(.targets[]; .listed_differences_match) and
-      .expected_differences.count == 6 and
+      all(.public_names[]; .matches) and
+      all(.targets[]; .listed_differences_match and .expected_json_equal and .mismatches == []) and
+      .expected_differences.count == ($plan[0].differences | length) and
       (([.targets[] as $t | $t.differences[] |
           {element:$t.path, path:(.path | ltrimstr($t.path+".")), change, before, after}] | sort_by(.path))
        == ($plan[0].differences | map({element,path,change,before,after}) | sort_by(.path)))
@@ -705,10 +754,162 @@ expect 40 "$execute.parameters.molecule-playbook-test.default"
   edit_jq "$candidate" 'del(.commands.install)'
   expect 40 'commands.install' 'names.commands.install'
   ;;
+3.0.0)
+  # Keep the original prototype archive for A01 and every B and L case.
+  begin A01 accepted all "the saved prototype has exactly the four adopted changes"
+  expect 0
+  begin A02 accepted all "mapping order, comments and metadata outside the four definitions"
+  edit_jq "$candidate" '.commands.execute |= (to_entries | reverse | from_entries)
+    | .examples = {} | .description = "Different metadata"'
+  echo '# Pack formatting may differ.' >> "$candidate"
+  pack=yes
+  expect 0
+
+  begin B01 baseline source "stored source missing"
+  rm "$case_root/root/$copy"
+  expect 21 "the stored copy is missing"
+  begin B02 baseline source "stored source replaced by a directory, even for a privileged reader"
+  rm "$case_root/root/$copy"
+  mkdir "$case_root/root/$copy"
+  expect 21 "not a regular file"
+  begin B03 baseline source "stored source size changed"
+  echo >> "$case_root/root/$copy"
+  expect 22 "bytes; the record expects"
+  begin B04 baseline source "one byte changed without changing the size"
+  edit_text "$case_root/root/$copy" 'version: 2.1' 'version: 2.2'
+  expect 22 "SHA-256"
+  begin B05 baseline record "identity record missing"
+  rm "$case_root/root/$record"
+  expect 20 "the identity record is missing"
+
+  begin L01 policy list "the adopted list is missing"
+  rm "$case_root/root/$list"
+  expect 23
+  begin L02 policy list "the list is malformed JSON"
+  printf '{' > "$case_root/root/$list"
+  expect 23
+  begin L03 policy list "the previous release's list at the adopted path"
+  cp "$repository/tests/baseline/expected-differences-2.0.0-to-2.1.0.json" "$case_root/root/$list"
+  expect 23
+  begin L04 policy list "only the list's target release changes"
+  edit_record "$case_root/root/$list" '.target = "orbss/ansible-lint@3.0.1"'
+  expect 23
+  begin L05 policy record "the record selects an identical list under a different release"
+  other=tests/baseline/expected-differences-2.1.0-to-3.0.1.json
+  cp "$case_root/root/$list" "$case_root/root/$other"
+  edit_record "$case_root/root/$record" ".ci_reference.expected_differences = \"$other\""
+  expect 23
+  begin L06 policy record "only the identity's target release changes"
+  edit_record "$case_root/root/$record" '.target_release = "3.0.1"'
+  expect 23
+  begin L07 policy list "one required path missing"
+  edit_record "$case_root/root/$list" '.differences |= .[1:]'
+  expect 23
+  begin L08 policy list "one required path duplicated in place of another"
+  edit_record "$case_root/root/$list" '.differences[1] = .differences[3]'
+  expect 23
+  begin L09 policy list "an additional change to the execute description"
+  edit_record "$case_root/root/$list" '.differences += [(.differences[3] |
+    .path = "description" | .before.value = "Execute Ansible lint\n" | .after.value = "Other\n")]'
+  expect 23
+  begin L10 policy list "a nested value in the removed parameters disagrees with the baseline"
+  edit_record "$case_root/root/$list" '(.differences[] | select(.path == "parameters")).before.value.molecule_role_test.default = true'
+  expect 23
+  begin L11 policy list "only the listed new step name changes, with the archive fixed"
+  edit_record "$case_root/root/$list" '(.differences[] | select(.path == "steps[2].run.name")).after.value += "!"'
+  expect 40 "$execute.steps[2].run.name"
+  begin L12 policy list "only the listed new script loses its final newline, with the archive fixed"
+  edit_record "$case_root/root/$list" '(.differences[] | select(.path == "steps[2].run.command")).after.value |= rtrimstr("\n")'
+  expect 40 "$execute.steps[2].run.command"
+
+  begin D01 difference "$execute" "the adopted step name change is missing"
+  edit_jq "$candidate" '.commands.execute.steps[2].run.name = "Install the role and dependent roles for Molecule tests"'
+  pack=yes
+  expect 40 "$execute.steps[2].run.name"
+  begin D02 difference "$execute" "an extra change to the execute description"
+  edit_jq "$candidate" '.commands.execute.description += "."'
+  pack=yes
+  expect 40 "$execute.description"
+  begin D03 difference "$execute" "parameters present as null instead of absent"
+  edit_jq "$candidate" '.commands.execute.parameters = null'
+  pack=yes
+  expect 40 "$execute.parameters"
+  begin D04 difference "$execute" "environment present as null instead of absent"
+  edit_jq "$candidate" '.commands.execute.steps[2].run.environment = null'
+  pack=yes
+  expect 40 "$execute.steps[2].run.environment"
+  begin D05 difference "$execute" "one extra space in the scenario script"
+  edit_text "$candidate" 'for requirements in molecule/*/requirements.yml' 'for  requirements in molecule/*/requirements.yml'
+  pack=yes
+  expect 40 "$execute.steps[2].run.command"
+  begin D06 difference "$execute" "the scenario script lost its final newline"
+  edit_jq "$candidate" '.commands.execute.steps[2].run.command |= rtrimstr("\n")'
+  pack=yes
+  expect 40 "$execute.steps[2].run.command"
+  begin D07 difference "$execute" "the final step name changed from a string to a boolean"
+  edit_jq "$candidate" '.commands.execute.steps[3].run.name = false'
+  pack=yes
+  expect 40 "$execute.steps[3].run.name"
+  begin D08 difference "$execute" "the new step name has the same text under a custom scalar tag"
+  edit_text "$candidate" 'name: Install Molecule scenario requirements' 'name: !custom Install Molecule scenario requirements'
+  pack=yes
+  expect 40 "$execute.steps[2].run.name"
+  begin D09 difference commands.install "the embedded install script lost its final newline"
+  edit_jq "$candidate" '.commands.install.steps[0].run.command |= rtrimstr("\n")'
+  pack=yes
+  expect 40 'commands.install.steps[0].run.command'
+  begin D10 difference "$default" "two enum values changed order"
+  edit_jq "$candidate" '.executors.default.parameters.resource_class.enum |= [.[1], .[0]] + .[2:]'
+  pack=yes
+  expect 40 "$default.parameters.resource_class.enum[0]" "$default.parameters.resource_class.enum[1]"
+  begin D11 difference executors.python "the pinned image default changed"
+  edit_jq "$candidate" '.executors.python.parameters.image.default += "a"'
+  pack=yes
+  expect 40 'executors.python.parameters.image.default'
+
+  for kind in executors commands; do
+    if [ "$kind" = executors ]; then name=python; else name=install; fi
+    begin "A-$kind" name "$kind" "add a public name in $kind"
+    edit_jq "$candidate" ".$kind.extra = .$kind.$name"
+    pack=yes
+    expect 40 "names.$kind.extra"
+    begin "M-$kind" name "$kind" "remove $kind.$name"
+    edit_jq "$candidate" "del(.$kind.$name)"
+    pack=yes
+    expect 40 "$kind.$name" "names.$kind.$name"
+    begin "R-$kind" name "$kind" "rename $kind.$name, keeping the count"
+    edit_jq "$candidate" ".$kind.extra = .$kind.$name | del(.$kind.$name)"
+    pack=yes
+    expect 40 "$kind.$name" "names.$kind.$name" "names.$kind.extra"
+  done
+  begin J01 name jobs "one public job added"
+  edit_jq "$candidate" '.jobs.extra = {executor:"default", steps:["checkout"]}'
+  pack=yes
+  expect 40 'names.jobs.extra'
+  begin J02 name jobs "jobs is present as a sequence"
+  edit_jq "$candidate" '.jobs = []'
+  pack=yes
+  expect 40 'names.jobs'
+
+  begin P01 archive all "two regular members named ./orb.yml"
+  mkdir "$case_root/other"
+  cp "$candidate" "$case_root/other/orb.yml"
+  rm -f "$case_root/orb_source.tar.gz"
+  tar -czf "$case_root/orb_source.tar.gz" -C "$case_root/dist" ./orb.yml -C "$case_root/other" ./orb.yml
+  expect 30
+  ;;
 esac
 
 # --- Result --------------------------------------------------------------------
 
+if [ "$target_release" = 3.0.0 ] && ! jq -es --argjson plan "$plan" '
+    ($plan | length) > 0 and ($plan | unique_by(.id) | length) == ($plan | length) and
+    map({id,exit_status:.actual.exit_status}) == $plan and
+    all(.[]; .result == "passed" and .actual == .expected)
+  ' "$work/cases.jsonl" > /dev/null; then
+  echo "the v3 results do not cover the complete plan with successful cases" >&2
+  if [ "$failed" -eq 0 ]; then failed=1; fi
+fi
 baseline_after=$(sha256sum "${inputs[@]}")
 if [ "$baseline_before" != "$baseline_after" ]; then
   echo "the self-test changed the baseline files of the repository" >&2
@@ -730,6 +931,8 @@ jq -s --arg target_release "$target_release" --arg baseline_version "$baseline_v
   --arg result "$outcome" --arg purpose "$purpose" --arg commit "${CIRCLE_SHA1:-}" \
   --arg job_url "${CIRCLE_BUILD_URL:-}" --arg pipeline_id "${PACK_PIPELINE_ID:-}" \
   --argjson failed "$failed" --argjson skipped "$skipped" \
+  --argjson plan "$plan" --argjson prototype "$prototype" \
+  --arg policy_sha256 "$(sha256sum "$here/baseline-policy.jq" | cut -d ' ' -f 1)" \
   --arg comparison_sha256 "$(sha256sum "$compare" | cut -d ' ' -f 1)" \
   --arg self_test_sha256 "$(sha256sum "$0" | cut -d ' ' -f 1)" \
   --arg yq_version "$(yq --version 2>&1 | head -n 1)" --arg jq_version "$(jq --version 2>&1 | head -n 1)" \
@@ -740,7 +943,9 @@ jq -s --arg target_release "$target_release" --arg baseline_version "$baseline_v
     isolation: "Each case used its own temporary copy of the identity record and the stored baseline and its own archive. No file of the repository was changed.",
     cases: length, failed_cases: $failed, skipped_cases: $skipped,
     by_group: (group_by(.group) | map({group: .[0].group, cases: length})),
-    results: .} + (if $target_release == "2.1.0" then {pipeline_id:$pipeline_id} else {} end)' \
+    results: .} + (if $target_release == "3.0.0" then
+      {pipeline_id:$pipeline_id, planned_cases:($plan | map(.id)), prototype:$prototype, policy_sha256:$policy_sha256}
+      elif $target_release == "2.1.0" then {pipeline_id:$pipeline_id} else {} end)' \
   "$work/cases.jsonl" > "$evidence_directory/$evidence_file"
 echo "baseline comparison self-test ($target_release): $outcome ($total cases, $failed failed, $skipped skipped)"
 echo "evidence: $evidence_directory/$evidence_file"

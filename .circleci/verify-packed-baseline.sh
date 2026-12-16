@@ -6,9 +6,18 @@ archive=${1:?archive path required}
 purpose=${2:?injection or publication required}
 case "$purpose" in injection|publication) ;; *) exit 1 ;; esac
 target_release=${3:-2.0.0}
+result_file="baseline-${purpose}.json"
 case "$target_release" in
   2.0.0) baseline_version=1.1.0 ;;
   2.1.0) baseline_version=2.0.0 ;;
+  3.0.0)
+    baseline_version=2.1.0
+    result_file="baseline-${target_release}-${purpose}.json"
+    if [ "$archive" != dist/orb_source.tar.gz ]; then
+      echo "expected this job's dist/orb_source.tar.gz" >&2
+      exit 1
+    fi
+    ;;
   *) echo "unsupported target release: $target_release" >&2; exit 1 ;;
 esac
 record="tests/baseline/orbss-ansible-lint-${baseline_version}.json"
@@ -27,19 +36,38 @@ temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT
 comparison_sha256=$(sha256sum "$compare" | cut -d ' ' -f 1)
 suite_sha256=$(sha256sum "$suite" | cut -d ' ' -f 1)
+plan='[]'
+prototype='null'
+policy_sha256=''
+if [ "$target_release" = 3.0.0 ]; then
+  git diff --exit-code HEAD -- tests/fixtures/v3-prototype
+  plan=$(bash "$suite" --v3-plan)
+  prototype=$(jq -c '{archive,member}' tests/fixtures/v3-prototype/build.json)
+  policy_sha256=$(sha256sum .circleci/baseline-policy.jq | cut -d ' ' -f 1)
+fi
 
 # The preceding run step writes the report in this job's filesystem.
 cp "$evidence/$self_test_file" "$temporary/self-test.json"
 if ! jq -es --arg commit "$CIRCLE_SHA1" --arg job_url "$job_url" --arg purpose "$purpose" \
   --arg target "$target_release" --arg baseline "$baseline_version" --arg pipeline "$pipeline_id" \
+  --argjson plan "$plan" --argjson prototype "$prototype" --arg policy "$policy_sha256" \
   --arg comparison "$comparison_sha256" --arg suite "$suite_sha256" '
     length == 1 and (.[0] |
     .result == "passed" and .target_release == $target and .baseline_version == $baseline and
-    ($target != "2.1.0" or .pipeline_id == $pipeline) and
+    ($target == "2.0.0" or .pipeline_id == $pipeline) and
     .commit == $commit and .job_url == $job_url and .purpose == $purpose and
     .comparison_sha256 == $comparison and .self_test_sha256 == $suite and
     .failed_cases == 0 and .skipped_cases == 0 and .cases > 0 and
-    .cases == (.results | length) and all(.results[]; .result == "passed"))
+    .cases == (.results | length) and all(.results[]; .result == "passed") and
+    ($target != "3.0.0" or (
+      .policy_sha256 == $policy and .prototype == $prototype and
+      .comparison == ".circleci/compare-baseline.sh" and .self_test == ".circleci/test-compare-baseline.sh" and
+      (.results | type) == "array" and .planned_cases == ($plan | map(.id)) and
+      ($plan | unique_by(.id) | length) == .cases and
+      (.results | map({id,exit_status:.actual.exit_status})) == $plan and
+      all(.results[]; (.expected | type) == "object" and .actual == .expected and
+        (.actual.exit_status | type) == "number" and (.actual.paths | type) == "array")
+    )))
   ' "$temporary/self-test.json" > /dev/null; then
   echo "Expected a successful $target_release self-test from this $purpose pack job and commit: $self_test_file" >&2
   exit 1
@@ -50,7 +78,12 @@ status=0
 bash "$compare" . "$record" "$archive" "$temporary/result.json" || status=$?
 if [ "$status" -eq 0 ]; then
   jq -e --arg baseline "$baseline_version" --arg target "$target_release" '
-    .result == "passed" and .baseline.version == $baseline and .target_release == $target
+    .result == "passed" and .baseline.version == $baseline and .target_release == $target and
+    ($target != "3.0.0" or (
+      .category == "adopted-differences" and
+      .baseline.record_sha256 == "69bee23a37594c552a222f4e06605a111dc1e0b63a44afe2c5b2dd94c8f3cf9c" and
+      .expected_differences.sha256 == "c3b0242228c6ffc2b036be995896f9c7d1b0169c6eafa74ba88ef44c7b7ee12c"
+    ))
   ' "$temporary/result.json" > /dev/null
 fi
 if jq -e '.comparison == "run"' "$temporary/result.json" > /dev/null; then
@@ -86,6 +119,6 @@ jq --slurpfile test_report "$temporary/self-test.json" \
            script:.self_test, script_sha256:.self_test_sha256, comparison_sha256,
            result, cases, failed_cases, skipped_cases})}
   ' "$temporary/identified.json" > "$temporary/evidence.json"
-mv "$temporary/evidence.json" "$evidence/baseline-${purpose}.json"
-cat "$evidence/baseline-${purpose}.json"
+mv "$temporary/evidence.json" "$evidence/$result_file"
+cat "$evidence/$result_file"
 exit "$status"

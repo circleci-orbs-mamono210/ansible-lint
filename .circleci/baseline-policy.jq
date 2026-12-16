@@ -49,6 +49,24 @@ def changes_for_200($base; $r):
      ($rows | map(select(.change == "added").copy_parts) | sort)
   then error("each new definition must copy one removed definition") else $rows end;
 
+def changes_for_300($base; $r):
+  $list[0] as $l
+| if $r.record_version != 1 or $r.ticket != 5620 or $r.target_release != "3.0.0" or
+     $r.stored_copy.path != "tests/baseline/orbss-ansible-lint-2.1.0.yml" or
+     $r.ci_reference.expected_differences != "tests/baseline/expected-differences-2.1.0-to-3.0.0.json" or
+     $r.ci_reference.public_names != {executors:["default","python"], commands:["execute","install"], jobs:[]} or
+     ($list | length) != 1 or $l.record_version != 1 or $l.ticket != $r.ticket or
+     $l.baseline != ($r.orb + "@" + $r.version) or $l.target != ($r.orb + "@" + $r.target_release) or
+     $l.baseline_source != $r.stored_copy.path or ($l.differences | type) != "array"
+  then error("expected the identity and list adopted in #5620 for 2.1.0 to 3.0.0") else . end
+# A removed mapping is one difference with its entire old value. The list
+# supplies the new strings, including every byte of the scenario script.
+| if ($l.differences | map([.path, .change]) | sort) !=
+     [["parameters","missing"], ["steps[2].run.command","changed"],
+      ["steps[2].run.environment","missing"], ["steps[2].run.name","changed"]]
+  then error("expected exactly the four adopted execute paths and operations")
+  else [$l.differences[] | compile_entry($base; ["commands.execute"])] end;
+
 . as $base | $record[0] as $r
 | (if $r.version == "1.1.0" then
      {target_release:"2.0.0", entries:changes_for_200($base; $r)}
@@ -60,6 +78,8 @@ def changes_for_200($base; $r):
      then error("expected the source and list adopted for 2.0.0 to 2.1.0")
      elif $list != [[]] then error("expected exactly one empty JSON array")
      else {target_release:$r.target_release, entries:[]} end
+   elif $r.version == "2.1.0" then
+     {target_release:"3.0.0", entries:changes_for_300($base; $r)}
    else error("unsupported baseline for an adopted difference list") end) as $policy
 | (reduce ["executors","commands","jobs"][] as $k ({};
      .[$k] = (if ($base | has($k)) then ($base[$k] | keys) else [] end))) as $names

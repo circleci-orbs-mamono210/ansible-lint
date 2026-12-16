@@ -1,7 +1,7 @@
 #!/bin/bash
 # Compare a packed Orb using the supplied baseline identity record.
 # 1.0.0 selects two definitions. Later baselines select four definitions,
-# the public name sets and their release-specific list (contract §§5, 23, 24).
+# the public name sets and their release-specific list (contract §§5, 23–25).
 # verify-packed-baseline.sh runs this for the actual archives.
 # test-compare-baseline.sh runs this same file for isolated inputs.
 #
@@ -76,7 +76,7 @@ baseline_version=$(jq -er -s 'select(length == 1) | .[0].version' "$temporary/re
   || stop 20 baseline-record "the record must contain a single JSON object with a version"
 case "$baseline_version" in
   1.0.0) targets=(executors.default commands.execute) ;;
-  1.1.0|2.0.0) targets=(executors.default executors.python commands.execute commands.install) ;;
+  1.1.0|2.0.0|2.1.0) targets=(executors.default executors.python commands.execute commands.install) ;;
   *) stop 20 baseline-record "unsupported comparison baseline: $baseline_version" ;;
 esac
 jq -e '
@@ -112,6 +112,10 @@ fi
 jq -e '(.stored_copy.size_bytes == .expected.size_bytes) and (.stored_copy.sha256 == .expected.sha256)' \
   "$temporary/record.json" > /dev/null \
   || stop 22 baseline-mismatch "the record describes its stored copy with values other than the expected ones"
+if [ "$baseline_version" = 2.1.0 ] &&
+   { [ "$actual_size" != 41454 ] || [ "$actual_sha256" != 1a53e9c87ab2143900a53134d1d11e5ea62b8c78fe9b43865c4b71e2c10a07ab ]; }; then
+  stop 22 baseline-mismatch "the stored copy and record disagree with the 2.1.0 release in section 25.4"
+fi
 
 # The 1.0.0 baseline has no list. Later records identify an adopted list
 # in the candidate checkout, including the empty array adopted for 2.1.0.
@@ -133,6 +137,12 @@ fi
 # 3. The packed Orb, read from the archive without changing or repacking it.
 if [ ! -f "$archive" ]; then
   stop 30 candidate-archive "the archive is missing: $archive"
+fi
+# tar -xO concatenates duplicate members. Require one unambiguous input.
+if [ "$baseline_version" = 2.1.0 ]; then
+  if ! members=$(tar -tzf "$archive" ./orb.yml 2>/dev/null) || [ "$members" != ./orb.yml ]; then
+    stop 30 candidate-archive "expected exactly one ./orb.yml in $archive"
+  fi
 fi
 if ! tar -xOzf "$archive" ./orb.yml > "$temporary/candidate.yml" 2> /dev/null || [ ! -s "$temporary/candidate.yml" ]; then
   stop 30 candidate-archive "the archive has no readable ./orb.yml: $archive"
@@ -346,7 +356,7 @@ different=$(jq --slurpfile names "$temporary/names.json" '
 ' "$temporary/comparison.json")
 if [ "$different" -eq 0 ]; then
   outcome=passed
-  if [ "$baseline_version" = 1.1.0 ]; then category=adopted-differences; else category=equal; fi
+  if jq -e '.entries | length > 0' "$policy_file" > /dev/null; then category=adopted-differences; else category=equal; fi
   exit_status=0
 else
   outcome=failed
