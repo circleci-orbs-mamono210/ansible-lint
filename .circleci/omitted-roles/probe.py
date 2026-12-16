@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -16,7 +17,7 @@ def variable_states():
     }
 
 
-def start(events, *, short_name=False):
+def start(events, *, short_name=False, standard=False):
     # site can process a venv's .pth twice. Record a process exactly once.
     if getattr(sys, "_orb_omitted_probe", False):
         return
@@ -30,9 +31,12 @@ def start(events, *, short_name=False):
 
     argv = list(sys.argv[1:])
     identity = {}
-    if short_name and tool == "ansible-galaxy":
+    if tool == "ansible-galaxy":
         for index, arg in enumerate(argv):
             if arg.startswith("git+"):
+                if not short_name:
+                    argv[index] = "<unexpected Git argument>"
+                    continue
                 revision = os.environ.get("CIRCLE_SHA1", "")
                 repo = os.environ.get("CIRCLE_REPOSITORY_URL", "")
                 exact = arg == f"git+{repo},{revision}"
@@ -44,8 +48,10 @@ def start(events, *, short_name=False):
                     if exact
                     else "<unexpected Git argument>"
                 )
-    emit("start", argv=argv, cwd=os.getcwd(), environment=variable_states(), **identity)
-    if tool == "ansible-galaxy" or (tool == "ansible-lint" and sys.argv[1:]):
+    emit("start", argv=argv, cwd=os.getcwd(), ppid=os.getppid(), environment=variable_states(), **identity)
+    if tool == "ansible-galaxy" and not (standard and "install" in argv):
+        return
+    if tool == "ansible-lint" and sys.argv[1:]:
         return
 
     # These return values belong to the actual lint and syntax-check processes.
@@ -61,10 +67,12 @@ def start(events, *, short_name=False):
             "get_matches",
             "_load_role_path",
             "_resolve_role_fqrn_with_check",
+            "install",
+            "render_matches",
         ):
             return
         module = frame.f_globals.get("__name__")
-        if value is None and name != "_prepare_ansible_paths":
+        if value is None and name not in ("_prepare_ansible_paths", "render_matches"):
             if (
                 short_name
                 and module == "ansible.playbook.role.definition"
@@ -79,7 +87,26 @@ def start(events, *, short_name=False):
                     )
             return
         try:
-            if (
+            if standard and module == "ansible.galaxy.role" and name == "install" and value is True:
+                # Observe a successful install, not just a request or a cache hit.
+                role = frame.f_locals["self"]
+                src = str(role.src)
+                emit(
+                    "installed",
+                    name=str(role.name),
+                    src=src if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+", src) else None,
+                    revision=str(role.version),
+                    path=str(role.path),
+                    realpath=os.path.realpath(role.path),
+                )
+            elif standard and module == "ansiblelint.app" and name == "render_matches":
+                # Use the final list after lint's own skip/ignore processing.
+                matches = [
+                    {"file": os.path.abspath(m.filename), "line": m.lineno, "rule": m.tag}
+                    for m in frame.f_locals["matches"]
+                ]
+                emit("diagnostics", findings=matches, count=len(matches))
+            elif (
                 short_name
                 and module == "ansible_compat.runtime"
                 and name == "_resolve_role_fqrn_with_check"
@@ -123,6 +150,7 @@ def start(events, *, short_name=False):
                         {
                             "tag": m.tag,
                             "file": os.path.abspath(m.filename),
+                            "line": m.lineno,
                             "message": str(m.message),
                         }
                         for m in value.matches

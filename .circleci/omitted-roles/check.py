@@ -10,10 +10,12 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from importlib import metadata
 from urllib.parse import urlsplit
 
 from observer import cleanup, install_observer, interpreter, need, read, save, snapshot
+import standard
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[1]
@@ -41,6 +43,14 @@ def checkout(case, spec, root):
     need(not any(root.iterdir()), "fixture working directory must start empty")
     tree = git(SOURCE, "rev-parse", sha + ":" + spec["path"])
     need(tree == spec["tree"], "fixture source tree differs from its lock")
+    if case == "mixed":
+        # The legacy regression's project_dir setting would mask Git discovery.
+        records = git(SOURCE, "ls-tree", tree).splitlines()
+        keep = [r for r in records if not r.endswith("\t.ansible-lint")]
+        tree = subprocess.check_output(
+            ["git", "-C", str(SOURCE), "mktree"], input="\n".join(keep) + "\n", text=True
+        ).strip()
+        need(tree == spec["standalone_tree"], "unexpected mixed input tree")
     # A stable root commit makes the subtree a genuine standalone checkout.
     # Only this Git subprocess receives the fixed authorship/date.
     env = os.environ.copy()
@@ -96,23 +106,28 @@ def requirements(root, case):
     return dict(path=expected, **roles[0])
 
 
-def prepare(case, route, work, provenance):
+def prepare(case, route, work, provenance, release):
     import yaml
 
     root = Path.cwd().resolve()
-    specs = read(SOURCE / LOCK)
+    v3 = release == "3.0.0"
+    specs = standard.inputs() if v3 else read(SOURCE / LOCK)
     spec = specs[case]
     work.mkdir(parents=True, exist_ok=False)
     checkout(case, spec, root)
     need(not os.path.lexists(root / ".ansible"), "initial checkout already has a cache")
-    dep = requirements(root, case)
-    if dep:
-        need(dep["name"] == spec["role"], "declared role name mismatch")
+    if v3:
+        deps = standard.check_input(root, case, spec)
+    else:
+        dep = requirements(root, case)
+        if dep:
+            need(dep["name"] == spec["role"], "declared role name mismatch")
+        deps = [dep] if dep else []
     if case == "self":
         metadata_ = yaml.safe_load((root / "meta/main.yml").read_bytes())["galaxy_info"]
         namespace = metadata_.get("namespace") or metadata_["author"]
         need(namespace + "." + metadata_["role_name"] == spec["role"], "metadata name mismatch")
-    if spec["role"]:
+    if spec["role"] and not v3:
         play = yaml.safe_load((root / spec["playbook"]).read_bytes())
         need(play[0]["roles"] == [spec["role"]], "fixture must reference the intended role")
     pack = read(provenance / "pack.json")
@@ -135,8 +150,6 @@ def prepare(case, route, work, provenance):
         "source_repository": REPO,
         "source_commit": pack["orb_commit"],
         "input": spec,
-        "dependency": dep,
-        "named_inputs": sorted(v["role"] for v in specs.values() if v["role"]),
         "job": int(os.environ["CIRCLE_BUILD_NUM"]),
         "job_url": os.environ["CIRCLE_BUILD_URL"],
         "workflow": os.environ["CIRCLE_WORKFLOW_ID"],
@@ -158,7 +171,22 @@ def prepare(case, route, work, provenance):
             for tool in ("ansible-lint", "ansible", "ansible-galaxy", "ansible-playbook")
         },
     }
-    online_url = dep["src"] if dep else REPO + ".git"
+    need(pack.get("target_release", "2.1.0") == release, "pack target mismatch")
+    if v3:
+        ctx.update(
+            target_release=release,
+            dependencies=deps,
+            named_inputs=standard.names(),
+            observer_sha256=standard.observer_hashes(),
+            git={
+                "root": str(Path(git(root, "rev-parse", "--show-toplevel")).resolve()),
+                "commit": git(root, "rev-parse", "HEAD"),
+                "tree": git(root, "rev-parse", "HEAD^{tree}"),
+            },
+        )
+    else:
+        ctx.update(dependency=dep, named_inputs=sorted(v["role"] for v in specs.values() if v["role"]))
+    online_url = deps[0]["src"] if deps else REPO + ".git"
     remote_head = subprocess.check_output(
         ["git", "ls-remote", "--exit-code", online_url, "HEAD"], text=True, timeout=60
     )
@@ -171,7 +199,22 @@ def prepare(case, route, work, provenance):
         not any(ctx["initial"]["entries"].values()),
         "a target role was present before the public step",
     )
-    install_observer(work, Path(__file__))
+    install_observer(work, Path(__file__), standard=v3, negative=case == "negative")
+
+
+def preinstall(work):
+    """An independent consumer step, after prepare and before public execute."""
+    ctx = read(work / "context.json")
+    path = work / "consumer.json"
+    need(
+        ctx["case"] == "preinstall" and ctx["target_release"] == "3.0.0"
+        and Path.cwd().resolve() == Path(ctx["root"])
+        and not path.exists() and not (work / "before.json").exists(),
+        "unexpected consumer step",
+    )
+    start = time.monotonic_ns()
+    subprocess.run(["ansible-galaxy", "install", "-r", standard.EXTERNAL], check=True)
+    save(path, {"start_ns": start, "end_ns": time.monotonic_ns(), "pid": os.getpid()})
 
 
 def one(events, label):
@@ -184,6 +227,26 @@ def verify(work):
     before = read(work / "before.json")
     root = Path(ctx["root"])
     case, spec = ctx["case"], ctx["input"]
+    if ctx.get("target_release") == "3.0.0":
+        need(
+            Path.cwd().resolve() == root
+            and Path(git(root, "rev-parse", "--show-toplevel")).resolve() == root
+            and git(root, "rev-parse", "HEAD") == spec["commit"]
+            and not git(root, "diff", "HEAD", "--"),
+            "input Git root, revision or tracked files changed",
+        )
+        after = snapshot(ctx)
+        save(work / "after.json", after)
+        consumer = work / "consumer.json"
+        report = standard.receipt(
+            ctx, before, after,
+            [json.loads(row) for row in (work / "events.jsonl").read_text().splitlines()],
+            int((work / "lint-exit").read_text()),
+            read(consumer) if consumer.exists() else None,
+        )
+        save(work / f"omitted-{ctx['route']}-{case}.json", report)
+        print(f"{ctx['route']}/{case}: verified real lint exit {report['lint_exit']}")
+        return
     role = spec["role"]
     dep = ctx["dependency"]
 
@@ -203,12 +266,12 @@ def verify(work):
         and set(lint["environment"].values()) == {"unset"},
         "nonstandard lint startup",
     )
-    standard = [
+    standard_paths = [
         str(Path.home() / ".ansible/roles"),
         "/usr/share/ansible/roles",
         "/etc/ansible/roles",
     ]
-    status(before["roles_paths"] == standard, "custom effective role search paths")
+    status(before["roles_paths"] == standard_paths, "custom effective role search paths")
     runtime_events = [e for e in trace if e["event"] == "runtime" and e["pid"] == lint["pid"]]
     status(bool(runtime_events), "missing live runtime")
     runtime = runtime_events[-1]
@@ -364,18 +427,21 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("prepare", "setup"):
         a = sub.add_parser(name)
-        a.add_argument("case", choices=("external", "self", "scenario", "none"))
+        a.add_argument("case", choices=standard.CASES)
         a.add_argument("route", choices=("default", "python"))
         a.add_argument("work", type=Path)
         a.add_argument("provenance", type=Path)
-    for name in ("before", "verify", "check", "cleanup"):
+        a.add_argument("--target-release", choices=("2.1.0", "3.0.0"), default="2.1.0")
+    for name in ("preinstall", "before", "verify", "check", "cleanup"):
         sub.add_parser(name).add_argument("work", type=Path)
     a = p.parse_args()
     if a.cmd == "prepare":
         python = interpreter()
         os.execv(python, [python, __file__, "setup", *sys.argv[2:]])
     elif a.cmd == "setup":
-        prepare(a.case, a.route, a.work.resolve(), a.provenance.resolve())
+        prepare(a.case, a.route, a.work.resolve(), a.provenance.resolve(), a.target_release)
+    elif a.cmd == "preinstall":
+        preinstall(a.work)
     elif a.cmd == "before":
         save(a.work / "before.json", snapshot(read(a.work / "context.json")))
     elif a.cmd == "cleanup":

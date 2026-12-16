@@ -1,0 +1,31 @@
+{
+  "mixed": {
+    "path": "tests/fixtures/playbook",
+    "tree": "a96c87fa443918dfb9c612bed8fb9879f69f2ab6",
+    "commit": "0e188e038ceedbe1772a146be8ca9914588e34b1",
+    "playbook": "playbook.yml",
+    "role": null,
+    "standalone_tree": "f162c82eeec7b0147343d66026c9c1376c864490"
+  },
+  "preinstall": {
+    "path": "tests/fixtures/omitted/external",
+    "tree": "90fd899c7fb1449bceee26c8c002bce26a0da4bf",
+    "commit": "1823a6352cfba180bbbece56fcac2117660274c6",
+    "playbook": "playbook.yml",
+    "role": "mamono210.epel"
+  },
+  "normal": {
+    "path": "tests/fixtures/normal",
+    "tree": "94473c25594c128eb1c7522afd112f642d4f84ca",
+    "commit": "626be9737b532a14b91e06e6a517f978902cfc9d",
+    "playbook": "playbook.yml",
+    "role": null
+  },
+  "negative": {
+    "path": "tests/fixtures/negative",
+    "tree": "4aea32aa0adaa7eaa2fc64331c884f09aafb8a3d",
+    "commit": "157baff5c89e148d94a86923748d523b5a8c89f6",
+    "playbook": "playbook.yml",
+    "role": null
+  }
+}

@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 from probe import variable_states
 
@@ -85,6 +86,10 @@ def snapshot(ctx):
             "other",
         )
     return {
+        "time_ns": time.monotonic_ns(),
+        "home": str(Path.home()),
+        "cache": str(root / ".ansible"),
+        "cache_exists": os.path.lexists(root / ".ansible"),
         "environment": variable_states(),
         "ansible_cfg": str(cfg) if cfg else None,
         "cfg_origin": where,
@@ -94,7 +99,7 @@ def snapshot(ctx):
     }
 
 
-def install_observer(work, driver, *, verify_short_name=False):
+def install_observer(work, driver, *, verify_short_name=False, standard=False, negative=False):
     import ansiblelint
 
     # Use a short-lived hook in the disposable job's *active* tool set. Each CLI
@@ -104,7 +109,8 @@ def install_observer(work, driver, *, verify_short_name=False):
     code = (
         "import sys; sys.argv[0].rsplit('/',1)[-1] in "
         "('ansible-lint','ansible-playbook','ansible-galaxy') and "
-        f"__import__('runpy').run_path({str(HERE/'probe.py')!r})['start']({str(work/'events.jsonl')!r}, short_name={verify_short_name!r})\n"
+        f"__import__('runpy').run_path({str(HERE/'probe.py')!r})['start']("
+        f"{str(work/'events.jsonl')!r}, short_name={verify_short_name!r}, standard={standard!r})\n"
     )
     with hook.open("x", encoding="utf-8") as f:
         f.write(code)
@@ -116,7 +122,7 @@ def install_observer(work, driver, *, verify_short_name=False):
     exitfile = shlex.quote(str(work / "lint-exit"))
     verdict = (
         shlex.join([sys.executable, str(driver), "verify", str(work)])
-        if verify_short_name
+        if verify_short_name or negative
         else 'return "$rc"'
     )
     fn = f"""
