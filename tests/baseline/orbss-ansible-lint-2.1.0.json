@@ -1,0 +1,58 @@
+{
+  "record_version": 1,
+  "ticket": 5620,
+  "purpose": "Published 2.1.0 baseline and expected changes for orbss/ansible-lint@3.0.0 under sections 5.6 and 25.4 of docs/python-install-contract.md.",
+  "orb": "orbss/ansible-lint",
+  "version": "2.1.0",
+  "target_release": "3.0.0",
+  "registry": {
+    "version_id": "bfa01776-8acf-48f1-a011-00b39f3ceabc",
+    "url": "https://circleci.com/developer/orbs/orb/orbss/ansible-lint?version=2.1.0"
+  },
+  "git": {
+    "tag": "v2.1.0",
+    "tag_type": "lightweight",
+    "commit": "111101f9cf9b8df0dc9c4e556a68abac115d4839",
+    "repository_tree": "89609f6a8833e7ad6c8acf0c39de59b7f7e29bc9",
+    "orb_source_tree": "b33a91b65b639ab973c4796f4816ddc20b4a40b7"
+  },
+  "expected": {
+    "size_bytes": 41454,
+    "sha256": "1a53e9c87ab2143900a53134d1d11e5ea62b8c78fe9b43865c4b71e2c10a07ab",
+    "value_sources": [
+      "Redmine project 319, #5593 journal 11655, C5 (Registry source of 2.1.0)."
+    ]
+  },
+  "stored_copy": {
+    "path": "tests/baseline/orbss-ansible-lint-2.1.0.yml",
+    "size_bytes": 41454,
+    "sha256": "1a53e9c87ab2143900a53134d1d11e5ea62b8c78fe9b43865c4b71e2c10a07ab"
+  },
+  "retrieval": {
+    "source": "https://circleci.com/graphql-unstable",
+    "retrieved_at": "2026-12-08T12:38:45.566610+00:00",
+    "evidence_archive": "ansible-lint-5593-release-evidence.zip",
+    "member": "registry-source.yml",
+    "method": "Copied the exact Registry response source bytes saved for #5593. Verified the version ID, size and SHA-256 against the release record. Neither CI pack nor a local build supplied the baseline."
+  },
+  "ci_reference": {
+    "expected_differences": "tests/baseline/expected-differences-2.1.0-to-3.0.0.json",
+    "comparison_targets": [
+      "executors.default",
+      "executors.python",
+      "commands.execute",
+      "commands.install"
+    ],
+    "public_names": {
+      "executors": [
+        "default",
+        "python"
+      ],
+      "commands": [
+        "execute",
+        "install"
+      ],
+      "jobs": []
+    }
+  }
+}

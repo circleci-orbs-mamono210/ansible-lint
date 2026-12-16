@@ -1,0 +1,62 @@
+diff --git a/src/commands/execute.yml b/src/commands/execute.yml
+index 414be5d2766cbf4abfee7a0d3f517a88efc540a8..77d6e5e4aa822d39753c84efeac2205b68c1b374 100755
+--- a/src/commands/execute.yml
++++ b/src/commands/execute.yml
+@@ -2,20 +2,6 @@
+ description: >
+   Execute Ansible lint
+
+-parameters:
+-  molecule_role_test:
+-    description: >
+-      Install the current repository at CIRCLE_SHA1 as an Ansible role before
+-      linting. Molecule requirements are installed independently of this flag.
+-    default: false
+-    type: boolean
+-  molecule_playbook_test:
+-    description: >
+-      Install roles from roles/requirements.yml before linting.
+-      Molecule requirements are installed independently of this flag.
+-    default: false
+-    type: boolean
+-
+ steps:
+   - run:
+       name: Show Ansible lint version
+@@ -27,11 +13,8 @@ steps:
+         ansible --version
+         ansible-community --version
+   - run:
+-      name: Install the role and dependent roles for Molecule tests
++      name: Install Molecule scenario requirements
+       command: <<include(scripts/install-molecule-test-roles.sh)>>
+-      environment:
+-        PARAM_MOLECULE_ROLE_TEST: << parameters.molecule_role_test >>
+-        PARAM_MOLECULE_PLAYBOOK_TEST: << parameters.molecule_playbook_test >>
+   - run:
+       name: Execute Ansible lint
+       command: ansible-lint
+diff --git a/src/scripts/install-molecule-test-roles.sh b/src/scripts/install-molecule-test-roles.sh
+index e19971b605788383bd62b8cb875bda8daa377d4f..268be808a7670d82bf9492e45c1d6b5ece0150ef 100644
+--- a/src/scripts/install-molecule-test-roles.sh
++++ b/src/scripts/install-molecule-test-roles.sh
+@@ -1,15 +1,6 @@
+ #!/bin/bash
+-if [ "$PARAM_MOLECULE_ROLE_TEST" = 1 ]; then
+-    ansible-galaxy install "git+${CIRCLE_REPOSITORY_URL},${CIRCLE_SHA1}"
+-fi
+
+-if [ "$PARAM_MOLECULE_PLAYBOOK_TEST" = 1 ]; then
+-    ansible-galaxy install -r roles/requirements.yml
+-fi
+-
+-while IFS= read -r -d '' directory
+-do
+-    if [[ $directory =~ molecule/.*/requirements.yml ]]; then
+-        ansible-galaxy install -r "$directory"
+-    fi
+-done <  <(find molecule/* -maxdepth 1 -print0)
++for requirements in molecule/*/requirements.yml; do
++    [[ -f "$requirements" ]] || continue
++    ansible-galaxy install -r "$requirements"
++done

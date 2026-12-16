@@ -1251,3 +1251,110 @@ decisions even if they use the same commit. If another version is published
 as the predecessor before 2.1.0, use its publication record to establish
 and adopt the baseline and expected differences again under section 5.6.
 Apply section 20.3 to the corresponding contract change.
+
+## 25. Public contract for 3.0.0
+
+### 25.1 Calling `execute`
+
+This section governs 3.0.0. Sections 23 and 24 still describe 2.0.0 and
+2.1.0 respectively. Removing the two arguments and their pre-installation
+guarantees breaks both the call and execution contracts. This is a **major**
+release under sections 5.6 and 14.1.
+
+| Standard path | Steps in order |
+| --- | --- |
+| `default` | `checkout` → `ansible-lint/execute` |
+| `python` | `checkout` → `ansible-lint/install` → `ansible-lint/execute` |
+
+Call `execute` without arguments. CircleCI must reject
+`molecule_role_test` and `molecule_playbook_test` as undefined parameters
+during configuration processing, before any job starts. This includes
+either key alone, both keys together and explicit `false` values.
+The older spellings `molecule-role-test` and `molecule-playbook-test`
+remain invalid.
+
+The Orb shows the tool versions, installs the requirements of each matching
+`molecule/*/requirements.yml` and runs `ansible-lint` without arguments.
+It returns the actual lint exit code, including a nonzero result. No
+scenario file means no scenario installation. The Orb does not classify
+a checkout by the files it contains, install the checkout as a role, or
+pre-install roles from `roles/requirements.yml`.
+
+### 25.2 Role resolution and its limits
+
+Use the default image of either standard path in section 25.1. Run at the
+root of the checked-out project with lint dependency installation enabled
+and the required sources reachable. At lint startup, `ANSIBLE_HOME`,
+`ANSIBLE_LIBRARY`, `ANSIBLE_ROLES_PATH` and `ANSIBLE_COLLECTIONS_PATH`
+must all be unset. An empty string counts as set.
+
+Both guarantees require these conditions.
+
+- Lint fetches the external role declared in `roles/requirements.yml` and
+  resolves the playbook's reference to it.
+- Lint resolves a standalone role's valid `namespace.role_name` in the
+  scenario to the current consumer checkout. In the root `meta/main.yml`,
+  `galaxy_info` must provide a valid `role_name` and a namespace from
+  `namespace` or a valid `author` without whitespace. The resulting name
+  must pass the default role-name check and match the scenario exactly.
+
+Migrate a short self-reference to that namespaced name when removing the
+flag. Ansible handles short-name lookup. The Orb neither expands a short
+name nor gives the checkout precedence over an external role with the same
+short name. Short-name success and failure are both outside the guarantee.
+
+If a separate purpose requires a role before lint, the consumer installs it
+in its own step after tool preparation and before `execute`. For a self role,
+use the consumer's own repository and revision and keep the namespaced
+reference. For external roles, use
+`ansible-galaxy install -r roles/requirements.yml`. The consumer controls
+order, placement and later reuse. Pre-installation does not guarantee a
+short-name alias. Custom search paths, arbitrary custom images, offline
+resolution, later-step reuse and the type, count or wording of lint
+diagnostics are outside these guarantees.
+
+### 25.3 Environment changes
+
+When a default image or the fixed tool set changes, rerun the external
+role, namespaced self role, short-name control and scenario dependency
+checks on every affected path. Use clean checkouts of the same consumer
+revision and the same Orb candidate for the control pair. Change only the
+scenario reference, omit both keys and install no self role in advance.
+Verify the missing short name on the fixed input and the checkout's real
+path for the namespaced input. These expectations apply to that fixture.
+An environment change preserving the contract is minor under section 14.1.
+Defer a change that loses a guarantee or handle it as a major release.
+
+### 25.4 Comparing the two packs for 3.0.0
+
+The preceding release is `orbss/ansible-lint@2.1.0`, tag `v2.1.0`, commit
+`111101f9cf9b8df0dc9c4e556a68abac115d4839`. Redmine #5593, journal 11655,
+C5 records the [Registry source](../tests/baseline/orbss-ansible-lint-2.1.0.yml)
+as 41,454 bytes with SHA-256
+`1a53e9c87ab2143900a53134d1d11e5ea62b8c78fe9b43865c4b71e2c10a07ab`.
+The [identity record](../tests/baseline/orbss-ansible-lint-2.1.0.json)
+binds the pair `2.1.0` → `3.0.0` to its own
+[expected differences](../tests/baseline/expected-differences-2.1.0-to-3.0.0.json).
+
+Apply sections 5.3, 5.4 and 5.6. Check the saved source's size and SHA-256
+before each comparison. Read `./orb.yml` in each job's own
+`dist/orb_source.tar.gz` for setup injection and continuation publication.
+Require equal YAML bytes across the two packs. Each must have exactly the
+executors `default` and `python`, commands `execute` and `install`, and no
+public jobs. Compare the four full definitions with the verified source.
+Every observed difference must be listed and every listed difference must
+occur with the exact old and new values. Count a removed mapping once,
+including its full old value. Absence differs from a present YAML `null`.
+Step names, scalar types, sequence order and embedded script bytes including
+trailing newlines matter. Check examples and Orb metadata separately.
+
+The [prototype](../tests/fixtures/v3-prototype/README.md) supplies test
+input only. It cannot replace either candidate pack. Record adoption of
+this document and of the three baseline files separately in Redmine #5620
+under sections 20.3 and 5.6, even if the commit is shared. Record the
+paths, dates, full commit IDs and file SHA-256 values. Keep those commits
+reachable through integration and then from `main`, with identical file
+bytes. If another version becomes the predecessor, establish the baseline,
+list and related contract again from its publication record. Changes to
+the contract or differences require renewed adoption and a rerun of the
+affected checks before relying on them.

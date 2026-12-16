@@ -1,0 +1,51 @@
+{
+  "record_version": 1,
+  "ticket": 5620,
+  "purpose": "Isolated test fixture for #5621 and #5624. Never use it as a release pack or a source of CI evidence.",
+  "repository": "circleci-orbs-mamono210/ansible-lint",
+  "base_commit": "111101f9cf9b8df0dc9c4e556a68abac115d4839",
+  "base_src_tree": "b33a91b65b639ab973c4796f4816ddc20b4a40b7",
+  "changes": {
+    "path": "tests/fixtures/v3-prototype/src.patch",
+    "size_bytes": 2263,
+    "sha256": "4b516af1cdf039544a73d2ac0d2ec30067e6fa41ec42e7b41b13b3b111732aed"
+  },
+  "changed_files": [
+    "src/commands/execute.yml",
+    "src/scripts/install-molecule-test-roles.sh"
+  ],
+  "generator": {
+    "path": "tests/fixtures/v3-prototype/pack.py",
+    "size_bytes": 3139,
+    "sha256": "f06e2d868ad232c7f0aa2c954e363d31609f92eab87101069278b294d9d42c25"
+  },
+  "tools": {
+    "git": "2.56.1",
+    "python": "3.12.16",
+    "PyYAML": "6.0.3",
+    "zlib": "1.4",
+    "tarfile": "Python standard library, USTAR",
+    "gzip": "Python standard library, level 9, mtime 0"
+  },
+  "method": [
+    "Start with a detached checkout at base_commit. Apply src.patch in that checkout only.",
+    "Run pack.py on the patched src directory. It reads the Orb YAML and expands both script includes, escaping << as required for CircleCI.",
+    "Write ./ and ./orb.yml to a deterministic gzip-compressed tar archive. See README.md for exact reproduction commands."
+  ],
+  "control": {
+    "input": "Unmodified src at base_commit",
+    "result": "The control ./orb.yml was byte-identical to the recorded Registry source.",
+    "size_bytes": 41454,
+    "sha256": "1a53e9c87ab2143900a53134d1d11e5ea62b8c78fe9b43865c4b71e2c10a07ab"
+  },
+  "archive": {
+    "path": "tests/fixtures/v3-prototype/orb_source.tar.gz",
+    "size_bytes": 9237,
+    "sha256": "940728d886b644291337f36ae81e6d0579a9e2db165a166e5a31aad4b82871cc"
+  },
+  "member": {
+    "path": "./orb.yml",
+    "size_bytes": 40213,
+    "sha256": "a3e6c3d54563d6750d11618b0d648cd8d10e8ab25251539700ad24c39dd521f0"
+  }
+}

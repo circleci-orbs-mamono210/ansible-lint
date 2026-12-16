@@ -1,0 +1,81 @@
+{
+  "record_version": 1,
+  "ticket": 5620,
+  "baseline": "orbss/ansible-lint@2.1.0",
+  "baseline_source": "tests/baseline/orbss-ansible-lint-2.1.0.yml",
+  "target": "orbss/ansible-lint@3.0.0",
+  "differences": [
+    {
+      "element": "commands.execute",
+      "path": "parameters",
+      "change": "missing",
+      "before": {
+        "present": true,
+        "value": {
+          "molecule_playbook_test": {
+            "default": false,
+            "description": "Install roles from roles/requirements.yml before linting. Molecule requirements are installed independently of this flag.\n",
+            "type": "boolean"
+          },
+          "molecule_role_test": {
+            "default": false,
+            "description": "Install the current repository at CIRCLE_SHA1 as an Ansible role before linting. Molecule requirements are installed independently of this flag.\n",
+            "type": "boolean"
+          }
+        }
+      },
+      "after": {
+        "present": false
+      },
+      "reason": "Remove molecule_role_test and molecule_playbook_test together. The argument-free command rejects both keys even when false.",
+      "release_type": "major"
+    },
+    {
+      "element": "commands.execute",
+      "path": "steps[2].run.command",
+      "change": "changed",
+      "before": {
+        "present": true,
+        "value": "#!/bin/bash\nif [ \"$PARAM_MOLECULE_ROLE_TEST\" = 1 ]; then\n    ansible-galaxy install \"git+${CIRCLE_REPOSITORY_URL},${CIRCLE_SHA1}\"\nfi\n\nif [ \"$PARAM_MOLECULE_PLAYBOOK_TEST\" = 1 ]; then\n    ansible-galaxy install -r roles/requirements.yml\nfi\n\nwhile IFS= read -r -d '' directory\ndo\n    if [[ $directory =~ molecule/.*/requirements.yml ]]; then\n        ansible-galaxy install -r \"$directory\"\n    fi\ndone <  <(find molecule/* -maxdepth 1 -print0)\n"
+      },
+      "after": {
+        "present": true,
+        "value": "#!/bin/bash\n\nfor requirements in molecule/*/requirements.yml; do\n    [[ -f \"$requirements\" ]] || continue\n    ansible-galaxy install -r \"$requirements\"\ndone\n"
+      },
+      "reason": "Remove the two flag-driven installations. Process only matching Molecule scenario requirement files, including when there are no scenarios. Lint and the consumer handle other dependencies.",
+      "release_type": "major"
+    },
+    {
+      "element": "commands.execute",
+      "path": "steps[2].run.environment",
+      "change": "missing",
+      "before": {
+        "present": true,
+        "value": {
+          "PARAM_MOLECULE_PLAYBOOK_TEST": "<< parameters.molecule_playbook_test >>",
+          "PARAM_MOLECULE_ROLE_TEST": "<< parameters.molecule_role_test >>"
+        }
+      },
+      "after": {
+        "present": false
+      },
+      "reason": "Remove both PARAM_MOLECULE_ROLE_TEST and PARAM_MOLECULE_PLAYBOOK_TEST references to the deleted parameters.",
+      "release_type": "major"
+    },
+    {
+      "element": "commands.execute",
+      "path": "steps[2].run.name",
+      "change": "changed",
+      "before": {
+        "present": true,
+        "value": "Install the role and dependent roles for Molecule tests"
+      },
+      "after": {
+        "present": true,
+        "value": "Install Molecule scenario requirements"
+      },
+      "reason": "Identify the remaining scenario installation step without implying that the Orb installs the consumer role.",
+      "release_type": "major"
+    }
+  ]
+}
