@@ -1,33 +1,78 @@
-# #5587　epel の短名で自己 role の導入を比較する
+# epel の短名と名前空間付き名を同じ候補で検査する
 
-`ansible-roles-mamono210/epel` の `molecule/default/converge.yml` は role を短名 `epel` で参照する。`meta/main.yml` の `author: mamono210` と `role_name: epel` から作られる既定の名前は `mamono210.epel`。role のメタデータ、シナリオ、依存関係は4ジョブ共通。
+## v3.0.0 の6実行（#5623）
 
-| ジョブ | 公開コマンドの呼び出し | lint 前の自己 role 導入 | シナリオと実終了コード |
-| --- | --- | --- | --- |
-| short-default-omitted | default → execute | 0回 | epel 未発見、2 |
-| short-default-explicit | default → execute | 1回 | 対象コミットの epel を解決、0 |
-| short-python-omitted | python → install → execute | 0回 | epel 未発見、2 |
-| short-python-explicit | python → install → execute | 1回 | 対象コミットの epel を解決、0 |
+検証用ブランチ `5587` の同じ利用側コミットから、ジョブごとにクリーンなチェックアウトを用意する。
+ワークフローは `short-name-v3` のみ。通常の build、Molecule、本番の設定は実行しない。
+各経路は既定イメージを使い、`python` だけは checkout 直後に `candidate/install` を実行する。
+6件とも `- candidate/execute` を引数なしで1回だけ呼ぶ。
 
-省略条件は `candidate/execute` を引数なしで呼ぶ。明示条件で渡すキーは `molecule_role_test: true` だけ。各ジョブは独立した標準 executor で、リポジトリのルートから実際の `ansible-lint` を引数なしで実行する。
+| 区分 | default | python | 実行時の参照名 | lint 前の自己 role 配置 | 期待する診断・解決先と実終了値 |
+| --- | --- | --- | --- | --- | --- |
+| 対照 A | short-default-a | short-python-a | epel | なし | converge.yml 8行目の短名未発見1件、2 |
+| 対照 B | short-default-b | short-python-b | mamono210.epel | なし | 作業中のチェックアウト、0 |
+| 独立 | short-default-preinstall | short-python-preinstall | mamono210.epel | 利用側が1回 | 作業中のチェックアウト、0 |
 
-## ZIP を適用する
+A の診断はこの入力での `syntax-check[specific]` に限る。検証側が実終了値と診断の両方を確認する。
+B と独立ジョブの診断は0件。独立2件は対照4件の欠落を補わない。
 
-1. Orb のブランチ `5586` のコミット `00c20abe762a5afe004ce845fc2a2513badbae7d` を起点にブランチ `5587` を作る。リポジトリ直下で `unzip ansible-lint-5587.zip` を実行し、上書き確認に `A` を入力する。`.circleci/` の差分をコミットして push する。
-2. この Orb コミットを試す場合は、成功した Orb パイプラインの `test-deploy → omitted-pack → Artifacts → short-name/epel-5587.zip` を使う。同梱配布の初回用 `epel-5587.zip` は #5586 の Orb パイプライン #112、通常 pack ジョブ #1562 の成果物を固定している。同じ YAML でも出荷元のコミット・パイプライン・ジョブは個別に記録する。
-3. `epel` の `main` のコミット `747af654d2a2e05c1cfabce9c0b79b2a1eae3650` を起点にブランチ `5587` を作る。リポジトリ直下で選んだ `unzip epel-5587.zip` を実行し、上書き確認に `A` を入力する。`.circleci/config.yml` と `.circleci/short-name/` をコミットして push する。すでにこの試験用ブランチがある場合は、次の候補の ZIP を同じ場所に上書きして新しいコミットを作る。
-4. `epel` の `short-name-5587` ワークフローで4ジョブが終了したら、epel のパイプライン番号と実際に push した40桁のコミット SHA を控える。各ジョブの Artifacts にある `short-name/` で、起動前・実行時の記録、検査ファイル、Galaxy の引数、終了コードを確認できる。
+## 生成元と ZIP の照合
 
-## Orb 側で照合する
+設定生成の原本は epel の `747af654d2a2e05c1cfabce9c0b79b2a1eae3650` にある
+`.circleci/config.yml`。ハッシュを照合し、その版宣言を使う。既存ジョブや候補は引き継がない。
+role の比較元は `f8a2fbeb5843df6532f6d9eed2c45b2c94854c3d`。こちらには既に旧候補があるため、
+設定へ再挿入せず、ZIP 内の設定で置き換える。
 
-同じ検証コードが入った Orb 作業ツリーで、Python 3.9 以上と PyYAML を使う。たとえば、初回用 ZIP と照合する場合は、epel 側の番号とコミットを環境変数に設定して次を実行する。
+#5624 で統合後、Orb の候補コミットのルートで、同じパイプラインの
+`omitted-roles/evidence.py pack` が通常の注入用 pack から作ったディレクトリを使用する。
+`PACK` は `pack.json`、`caller.yml`、`orb.yml` がそろった場所、`ZIP` は出力先。
+Python と PyYAML が必要。既存 ZIP の再照合には2行目だけを使う。
 
 ```bash
-python3 .circleci/short-name/verify_short.py \
-  --orb-pipeline 112 --orb-commit 00c20abe762a5afe004ce845fc2a2513badbae7d \
-  --role-pipeline "$EPEL_PIPELINE_NUMBER" --role-commit "$EPEL_COMMIT"
+python3 -B .circleci/short-name/bundle.py "$PACK" "$ZIP" --target-release 3.0.0
+python3 -B .circleci/short-name/bundle.py "$PACK" "$ZIP" --target-release 3.0.0 --check
 ```
 
-Orb CI が生成した ZIP を使った場合は、`--orb-pipeline` と `--orb-commit` にその生成元の値を指定する。再実行で同名のワークフローが複数ある場合は、`--pack-workflow` または `--role-workflow` に該当 UUID を指定する。
+オフラインではどちらにも `--base-config "$BASE_CONFIG"` を追加し、設定原本を指定できる。
+生成後に6ファイルの過不足・重複・内容を検査し、設定から取り出した内部 YAML の末尾の空行まで原本と照合する。
+`.circleci/short-name/source.json` は Orb の完全 SHA、src ツリー、パイプライン、
+pack ワークフロー、ジョブ、アーカイブ・YAML・設定・スクリプトの各 SHA-256 を記録する。
+ZIP 内の role.py は Orb 側の role_v3.py。inputs.py は固定入力を検査する。
+observer.py と probe.py は #5622 の `35a3025243b03c2e90c92403557104c7f2b60da1` のバイト列を使う。
+2ファイルが変わった場合は C2 と C4 を再検証し、確認した版とハッシュを更新する。
 
-照合は公開 API から通常 pack の実体、利用側 CI が実際に読み込んだ設定、4ジョブの生データを読み直す。明示側は導入直前・直後の記録、syntax-check が選んだ実パス、利用側 Git ツリーの全ファイルを突き合わせる。省略側には対象シナリオの短名未発見だけを許容する。全件一致すると JSON の `result` が `passed` になり、照合コマンドが 0 で終了する。
+## 利用側の検証ブランチでの適用
+
+1. 上記の照合を通った統合候補を使用する。試作用 ZIP と旧版の ZIP は適用しない。
+2. epel の `5587` を比較元の完全 SHA から用意し、未コミットの変更がないことを確認する。
+   同じブランチで候補を更新する場合も比較元との差分は検証用の `.circleci/` 内に限定する。
+3. epel のルートで `unzip -o "$ZIP"` を実行する。設定1件と `.circleci/short-name/` の5件を確認する。
+   変更はこの6ファイルだけを対象とし、`molecule/default/converge.yml` は短名のままコミットする。
+   比較元との `git diff --stat f8a2fbeb5843df6532f6d9eed2c45b2c94854c3d HEAD` と `git rev-parse HEAD` を残す。
+4. 利用側の検証実行時に `5587` を push し、利用側の完全 SHA、pipeline、workflow、6件のジョブと
+   各 Artifacts の `short-name/` を保存する。検証用設定は本番ブランチに取り込まない。
+
+## 観測内容と再検査
+
+`prepare` は HEAD と実ファイルを照合した後、B と独立ジョブだけで
+`molecule/default/converge.yml` の8行目を `- epel` から `- mamono210.epel` に変える。
+`context.json`、`before.json`、`after.json` に差分、シナリオと他8ファイルのハッシュ、実効設定と探索先を残す。
+独立ジョブの `preinstall` はツール準備後、execute の前に利用側のリポジトリと完全 SHA を指定して
+自己 role を配置する。配置物の全ファイルは利用側コミット（入力 A）と照合する。検査する作業ツリーは入力 B。
+`consumer.json` に配置の記録が残る。探索先は変更しない。
+
+`events.jsonl`、`lint-exit`、`result.json` で診断、実終了値、解決先を確認できる。
+次の1行目で生成と入力のオフライン試験を行う。2行目では照合済み ZIP と1ジョブ分の展開済み記録を指定し、
+元の判定の再現と不正記録の拒否を検査する。ジョブごとに `WORK` を変えて実行する。
+
+```bash
+python3 -B -m unittest discover -s .circleci/short-name -v
+python3 -B .circleci/short-name/check_observation.py "$ZIP" "$WORK"
+```
+
+両リポジトリの実行結果を合わせた公開前判定は #5626 で扱う。個々の検査結果だけで公開を決めない。
+
+## v2.1.0 の互換経路
+
+#5624 の切り替えまでは、対象版オプションのない既存 CI が従来の4ジョブ用 ZIP を生成する。
+旧版の role.py と verify_short.py はその検査用で、v3 の6実行の確認には使えない。
