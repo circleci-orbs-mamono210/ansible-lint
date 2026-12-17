@@ -1,9 +1,8 @@
 # Standard dependency and lint checks
 
-## 3.0.0 preparation (#5622)
+## 3.0.0 workflow (#5622 and #5624)
 
-The integration branch keeps the 2.1.0 workflow active until #5624. The v3
-plan has **16 independent jobs**, one per input on each default image.
+The v3 workflow has **16 independent jobs**, one per input on each default image.
 The routes are `ansible-lint/default` and `ansible-lint/python` followed
 by the public `ansible-lint/install`. Each calls `- ansible-lint/execute`
 once, with no arguments.
@@ -61,31 +60,30 @@ python3 -B .circleci/test-runtime-regression.py -v
 python3 -B .circleci/omitted-roles/evidence.py plan
 ```
 
-The last command prints the prepared command, job templates and workflow
-entries. It never submits a pipeline. Keep the existing `omitted-pack` producer
-and `verify-omitted` command. At integration use `--target-release 3.0.0` for
-`evidence.py pack`, `check.py prepare`, `evidence.py aggregate` and
-`runtime-regression.py`. The preview includes the prepare option and the
-conditional `check.py preinstall` step. Only the two preinstall jobs use it.
+The last command prints the actual standard job definitions and dependencies
+from the tracked continuation. It never submits a pipeline. The workflow
+passes `--target-release 3.0.0` to `evidence.py pack`, `check.py prepare`,
+`evidence.py aggregate` and `runtime-regression.py`. Only the two preinstall
+jobs run `check.py preinstall`.
 
 The producer binds the continued caller and the injection member to the
 pack job, image and pipeline. The collector replays every receipt from its
 trace, snapshots, status and input identity and matches it to the actual
 workflow job. It saves all 16 receipts, `summary.json` and the two
 scenario-only runs in `scenario-controls.json`. The shared observer and
-probe hashes are recorded in each receipt and both summaries. Use the
-same files and commit when building the consumer ZIP in #5623.
+probe hashes are recorded in each receipt and both summaries. The consumer ZIP
+uses the same two files, pinned to the hashes recorded in #5622.
 
 The 12 retained execute regression jobs and four executor/install checks
 remain separate. In particular `normal-test`, `negative-test`,
 `python-install-test` and `python-negative-test` cannot substitute for the
 four standard normal/negative runs. Resource class and custom-image
 regressions expect only scenario installation before lint. The six old
-flag-success jobs retire at integration.
+flag-success jobs are replaced by configuration rejection and migration tests.
 
-## 2.1.0 compatibility (#5586)
+## Historical 2.1.0 evidence (#5586)
 
-With no target option the current caller keeps its four original inputs
-on two routes, eight successful jobs and two scenario controls. These use
-the old pack evidence names and all expect lint exit 0. The default mode
-continues to support the existing release graph. It supplies no v3 result.
+The eight old standard receipts belong to the 2.1.0 caller only. Use the
+[2.1.0 tree](https://github.com/circleci-orbs-mamono210/ansible-lint/tree/111101f9cf9b8df0dc9c4e556a68abac115d4839)
+to replay that configuration. The v3 gate requires 16 receipts and checks
+both the target release and the identity of the ordinary injection pack.

@@ -1,4 +1,4 @@
-"""Join one Orb release-gate run to four independent epel controls before human approval."""
+"""Replay v2.1.0 only. The four legacy controls cannot authorize v3."""
 
 import argparse
 from copy import deepcopy
@@ -17,6 +17,7 @@ CASES = ("omitted", "explicit")
 
 
 def eligible(gate, result, orb_sha, role_sha):
+    check(gate.get("target_tag") == "v2.1.0", "the four-job decision applies only to v2.1.0")
     producer = result["producer"]
     check(gate["result"] == result["result"] == "passed", "missing successful Orb or role verification")
     check(gate["commit"] == producer["orb_commit"] == orb_sha and result["role_commit"] == role_sha,

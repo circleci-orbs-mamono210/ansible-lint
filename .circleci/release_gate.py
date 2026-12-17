@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -14,18 +15,27 @@ from urllib.parse import urlsplit
 import yaml
 
 sys.dont_write_bytecode = True
-from release_graph import ALL, GATE, PUBLISH, SETUP, TEST, blockers, check, exercise
+from release_graph import (
+    ALL, FIXTURES, GATE, PUBLISH, REGRESSIONS, SETUP, TEST, V3, blockers, check, check_execute, exercise, regression
+)
 from evidence import ORB, SOURCE, api, digest, download, items, read, save, select
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "short-name"))
+import bundle
 
 compiler = importlib.import_module("validate-execute-config")
 review_rules = importlib.import_module("verify-rc010")
-ADOPTED = "80259f24c43af7ad48ccd455068c875913d5e52f"
-BASELINE = "tests/baseline/orbss-ansible-lint-2.0.0.json"
+# Redmine #5620 journal 11700 records separate adoptions at this same commit.
+ADOPTED = "c2f8624f7d93be8715f62e666bd068892af2de6c"
+BASELINE = review_rules.BASELINE
+PREVIOUS = "2.1.0"
+COPY = "tests/baseline/orbss-ansible-lint-2.1.0.yml"
+DIFFERENCES = "tests/baseline/expected-differences-2.1.0-to-3.0.0.json"
 CONTRACT = {
-    "docs/python-install-contract.md": "526282b4ed35de67e75f5b70582528d6d21c1238ab375de688cf18ae97b0a960",
-    BASELINE: "bc899ae040b9752d0414f145c7dafd47dc45dbe4a3f14fb8f8862352d687a550",
-    "tests/baseline/orbss-ansible-lint-2.0.0.yml": "c594b42603c84af25e0784ddd7498d48c4d1408b50b35ae44b81daafd7eab15d",
-    "tests/baseline/expected-differences-2.0.0-to-2.1.0.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "docs/python-install-contract.md": "a4ad19f5dd2cc91b5414044e0e5269a37dce4cda22b15d6d90bc68ed794ca061",
+    BASELINE: "69bee23a37594c552a222f4e06605a111dc1e0b63a44afe2c5b2dd94c8f3cf9c",
+    COPY: "1a53e9c87ab2143900a53134d1d11e5ea62b8c78fe9b43865c4b71e2c10a07ab",
+    DIFFERENCES: "c3b0242228c6ffc2b036be995896f9c7d1b0169c6eafa74ba88ef44c7b7ee12c",
 }
 
 
@@ -34,25 +44,50 @@ def git_bytes(commit, path):
 
 
 def documents(commit):
+    status = subprocess.run(["git", "-C", str(SOURCE), "merge-base", "--is-ancestor", ADOPTED, commit])
+    check(status.returncode == 0, "candidate history must include the #5620 adoption commit")
     records = {}
-    for path in (*CONTRACT, "README.md", *review_rules.EXAMPLES, "CHANGELOG.md"):
+    for path in (*CONTRACT, "src/@orb.yml", "README.md", *review_rules.EXAMPLES, "CHANGELOG.md"):
         raw = git_bytes(commit, path)
         check(raw and raw == (SOURCE / path).read_bytes(), "unchecked working copy: " + path)
         sha = digest(raw)
         if path in CONTRACT:
-            check(sha == CONTRACT[path], "differs from the #5584 adoption: " + path)
+            check(sha == CONTRACT[path] and raw == git_bytes(ADOPTED, path),
+                  "differs from the #5620 adoption: " + path)
         records[path] = {"sha256": sha, "url": f"https://github.com/{ORB}/blob/{commit}/{path}"}
     return records
 
 
-def artifact(job, path):
+def public_examples(raw, target):
+    orb = yaml.safe_load(raw)
+    metadata = {k: v for k, v in orb.items() if k not in ("commands", "executors", "jobs", "examples")}
+    check(metadata == yaml.safe_load((SOURCE / "src/@orb.yml").read_bytes()), "wrong packed Orb metadata")
+    expected = {}
+    for path in review_rules.EXAMPLES:
+        example = yaml.safe_load((SOURCE / path).read_bytes())
+        check(example["usage"]["orbs"]["ansible-lint"] == "orbss/ansible-lint@" + target[1:],
+              "wrong public example version: " + path)
+        # The CLI and orb-tools may spell usage.version as 2.1 or "2.1".
+        example["usage"]["version"] = str(example["usage"]["version"])
+        usage = orb["examples"][Path(path).stem]["usage"]
+        usage["version"] = str(usage["version"])
+        expected[Path(path).stem] = example
+    check(compiler.canonical(orb["examples"]) == compiler.canonical(expected),
+          "packed examples differ from the current source")
+
+
+def artifact_bytes(job, path):
     listing = items(f"project/gh/{ORB}/{job}/artifacts")
     url = select(listing, "path", path)["url"]
     parsed = urlsplit(url)
     host = parsed.hostname or ""
     check(parsed.scheme == "https" and (host == "circleci.com" or host.endswith((".circleci.com", ".circle-artifacts.com"))),
           "unexpected artifact host")
-    return json.loads(download(url))
+    return download(url)
+
+
+def artifact(job, path):
+    return json.loads(artifact_bytes(job, path))
 
 
 def statuses(pipeline, workflows):
@@ -60,7 +95,7 @@ def statuses(pipeline, workflows):
     states, jobs = {}, {}
     for scope, wfid in workflows.items():
         row = select(runs, "id", wfid)
-        check(row["name"] == scope, "workflow identity mismatch")
+        check(row["name"] == scope and row["pipeline_id"] == pipeline, "workflow identity mismatch")
         for job in items(f"workflow/{wfid}/job"):
             key = scope + "/" + job["name"]
             check(key not in states, "ambiguous job: " + key)
@@ -72,6 +107,7 @@ def statuses(pipeline, workflows):
     bad = blockers(states, required)
     check(not bad, "missing or unsuccessful CircleCI jobs: " + str(bad))
     check(required <= jobs.keys(), "missing CircleCI job number for a required job")
+    check(len({jobs[key]["number"] for key in required}) == len(required), "duplicate required job number")
     return {key: jobs[key] for key in sorted(required)}
 
 
@@ -96,6 +132,7 @@ def tag_graph(actual_config, raw_orb, commit, pipeline, number, target, destinat
     check(caller["orbs"].pop("ansible-lint") == yaml.safe_load(raw_orb)
           and caller == yaml.safe_load(git_bytes(commit, ".circleci/test-deploy.yml")),
           "the pipeline used a different continuation or injection member")
+    check_execute(yaml.safe_load(actual_config["compiled"])["jobs"])
     values = {"git.tag": target, "git.branch": "", "git.revision": commit, "id": pipeline,
               "number": number, "project.type": "github", "project.git_url": "https://github.com/" + ORB}
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -107,6 +144,76 @@ def tag_graph(actual_config, raw_orb, commit, pipeline, number, target, destinat
     return len(graph["tests"])
 
 
+def adopted_differences(row):
+    baseline, expected = row["baseline"], row["expected_differences"]
+    check(baseline["version"] == PREVIOUS and baseline["record"] == BASELINE
+          and baseline["record_sha256"] == CONTRACT[BASELINE]
+          and baseline["stored_copy"] == COPY and baseline["sha256"] == CONTRACT[COPY]
+          and baseline["size_bytes"] == (SOURCE / COPY).stat().st_size
+          and expected["path"] == DIFFERENCES and expected["sha256"] == CONTRACT[DIFFERENCES],
+          "comparison used a different baseline or adoption list")
+    policy = read(SOURCE / BASELINE)["ci_reference"]
+    names = row["public_names"]
+    check(len(names) == len(policy["public_names"]) and all(n["matches"] is True for n in names)
+          and {n["kind"]: n["candidate"] for n in names} == policy["public_names"],
+          "wrong set of public names")
+    targets = row["targets"]
+    check([t["path"] for t in targets] == policy["comparison_targets"]
+          and all(t["mismatches"] == [] and t["expected_json_equal"] is True
+                  and t["listed_differences_match"] is True for t in targets),
+          "incomplete definition comparison")
+    listed = read(SOURCE / DIFFERENCES)["differences"]
+    wanted = [{"path": d["element"] + "." + d["path"], **{k: d[k] for k in ("change", "before", "after")}}
+              for d in listed]
+    found = [{k: d[k] for k in ("path", "change", "before", "after")}
+             for t in targets for d in t["differences"]]
+    # Retain JSON scalar types (False and 0 compare equal in Python).
+    check(expected["count"] == len(wanted)
+          and compiler.canonical(sorted(found, key=lambda d: d["path"])) ==
+          compiler.canonical(sorted(wanted, key=lambda d: d["path"])),
+          "observed changes differ from the #5620 adoption")
+
+
+def check_pack(purpose, job_url, pack, archive, row, suite, suite_hash):
+    for item in (row, suite):
+        check(item["result"] == "passed" and item["purpose"] == purpose and item["job_url"] == job_url
+              and item["commit"] == pack["orb_commit"] and item["pipeline_id"] == pack["pipeline_id"]
+              and item["baseline_version"] == PREVIOUS and item["target_release"] == V3,
+              purpose + ": wrong producer, pipeline or release")
+    report = row["self_test"]
+    cases = suite["results"]
+    check(report["file"] == f"baseline-self-test-{V3}-{purpose}.json" and report["report_sha256"] == suite_hash
+          and report["result"] == "passed" and report["cases"] == suite["cases"] == len(cases) == 39
+          and report["failed_cases"] == report["skipped_cases"] == suite["failed_cases"] == suite["skipped_cases"] == 0
+          and [c["id"] for c in cases] == suite["planned_cases"] and len(set(suite["planned_cases"])) == len(cases)
+          and all(c["result"] == "passed" and c["actual"] == c["expected"] for c in cases),
+          purpose + ": incomplete or different self-test report")
+    check(row["category"] == "adopted-differences" and row["comparison_status"] == "run"
+          and row["source_tree"] == pack["src_tree"] and row["archive_sha256"] == archive
+          and row["candidate"]["member"] == "./orb.yml" and row["candidate"]["sha256"] == pack["yaml_sha256"],
+          purpose + ": pack or comparison mismatch")
+    adopted_differences(row)
+
+
+def check_runs(omitted, runtime, pack, jobs):
+    check(omitted["target_release"] == runtime["target_release"] == V3
+          and omitted["yaml_sha256"] == runtime["orb_yaml_sha256"] == pack["yaml_sha256"]
+          and omitted["workflow"] == runtime["workflow"] == os.environ["CIRCLE_WORKFLOW_ID"]
+          and omitted["pipeline_number"] == runtime["pipeline_number"] == pack["pipeline_number"]
+          and omitted["pack_job_url"] == runtime["pack_job_url"] == pack["pack_job_url"],
+          "standard or regression report belongs to a different member or workflow")
+    runs = omitted["runs"]
+    check(len(runs) == len(FIXTURES)
+          and {(f"omitted-{r['route']}-{r['case']}", r["job"]) for r in runs} ==
+          {(n, jobs[TEST + "/" + n]["number"]) for n in FIXTURES},
+          "missing or foreign standard runs")
+    check(set(runtime["execute_jobs"]) == REGRESSIONS.keys()
+          and set(runtime["install_jobs"]) == set(regression.INSTALL_JOBS)
+          and all(r["job_url"] == jobs[TEST + "/" + n]["url"]
+                  for group in ("execute_jobs", "install_jobs") for n, r in runtime[group].items()),
+          "missing or foreign runtime regressions")
+
+
 def job_evidence(jobs, commit, pipeline, event_tag, target, workspace, pack, confirmed, destination):
     def job(scope, name):
         return jobs[scope + "/" + name]["number"]
@@ -115,40 +222,58 @@ def job_evidence(jobs, commit, pipeline, event_tag, target, workspace, pack, con
         "review": (job(SETUP, "orb-tools/review"), "naming-review/release-review.json"),
         "omitted": (job(TEST, "omitted-results"), "omitted-results/summary.json"),
         "runtime": (job(TEST, "runtime-regression"), "runtime-regression/runtime-regression.json"),
+        "epel": (job(TEST, "omitted-pack"), "short-name/epel-5587.zip"),
     }
     for scope, purpose in ((SETUP, "injection"), (TEST, "publication")):
         n = job(scope, "orb-tools/pack")
-        files[purpose] = (n, f"packed-orb-structure/baseline-{purpose}.json")
-        files[purpose + "-self-test"] = (n, f"packed-orb-structure/baseline-self-test-2.1.0-{purpose}.json")
+        files[purpose] = (n, f"packed-orb-structure/baseline-{V3}-{purpose}.json")
+        files[purpose + "-self-test"] = (n, f"packed-orb-structure/baseline-self-test-{V3}-{purpose}.json")
     with ThreadPoolExecutor(max_workers=5) as pool:
-        futures = {key: pool.submit(artifact, *entry) for key, entry in files.items()}
-        results = {key: f.result() for key, f in futures.items()}
+        futures = {key: pool.submit(artifact_bytes, *entry) for key, entry in files.items()}
+        raw = {key: f.result() for key, f in futures.items()}
+    caller = raw.pop("epel")
+    results = {k: json.loads(data) for k, data in raw.items()}
     for key, row in results.items():
         check(row["result"] == "passed" and row.get("commit", row.get("orb_commit")) == commit
               and row["pipeline_id"] == pipeline, key + ": result belongs to another commit or pipeline")
-        save(destination / (key + ".json"), row)
-    ref = "orbss/ansible-lint@" + target[1:]
+        (destination / (key + ".json")).write_bytes(raw[key])
     review = results["review"]
-    required_rc011 = "passed" if event_tag == target else "skipped"
-    check(review["event_tag"] == event_tag and review["rc010"] == "passed" and review["rc011"] == required_rc011
-          and review["example_refs"] == dict.fromkeys(review_rules.EXAMPLES, ref), "incomplete review evidence")
-    for key in ("injection", "publication"):
-        row = results[key]
-        self_test = results[key + "-self-test"]
-        check(self_test["purpose"] == row["purpose"] == key and self_test["cases"] == 16
-              and self_test["failed_cases"] == self_test["skipped_cases"] == 0
-              and row["category"] == "equal" and row["comparison_status"] == "run"
-              and row["expected_differences"]["count"] == 0
-              and row["candidate"]["sha256"] == pack["yaml_sha256"], key + ": pack or comparison mismatch")
-    check(results["injection"]["archive_sha256"] == pack["archive_sha256"]
-          and results["publication"] == read(workspace / "baseline-publication.json")
-          and confirmed["pack"]["member_sha256"] == pack["yaml_sha256"], "pack evidence mismatch")
-    omitted, runtime = results["omitted"], results["runtime"]
-    check(omitted["yaml_sha256"] == runtime["orb_yaml_sha256"] == pack["yaml_sha256"] and
-          omitted["workflow"] == runtime["workflow"] == os.environ["CIRCLE_WORKFLOW_ID"],
-          "omitted or runtime report belongs to a different member or workflow")
-    save(destination / "confirmed-execute-config.json", confirmed)
-    return review, {key: {"job": n, "path": path} for key, (n, path) in files.items()}
+    check(review["event_tag"] == event_tag and review["version"] == target[1:]
+          and review["job_url"] == jobs[SETUP + "/orb-tools/review"]["url"]
+          and review_rules.accepted(event_tag, target[1:], review["rc010"], review["rc011"], review["example_refs"]),
+          "incomplete review evidence")
+    for scope, key in ((SETUP, "injection"), (TEST, "publication")):
+        name = key + "-self-test"
+        producer = pack if key == "injection" else confirmed["pack"]
+        check_pack(key, jobs[scope + "/orb-tools/pack"]["url"], pack, producer["archive_sha256"],
+                   results[key], results[name], digest(raw[name]))
+    check(raw["publication"] == (workspace / f"baseline-{V3}-publication.json").read_bytes(),
+          "publication comparison differs from the attached workspace")
+    check_runs(results["omitted"], results["runtime"], pack, jobs)
+    source = bundle.check_v3_zip(io.BytesIO(caller), pack, (workspace / "omitted-pack/orb.yml").read_bytes(),
+                                 bundle.base_config())
+    check(results["omitted"]["observer_sha256"] == bundle.OBSERVER_HASHES, "observer or probe mismatch")
+    save(destination / "epel-source.json", source)
+    receipt = "confirmed-execute-config.json"
+    (destination / receipt).write_bytes((workspace / receipt).read_bytes())
+    records = {key: {"job": n, "path": path} for key, (n, path) in files.items()}
+    records["epel"]["sha256"] = digest(caller)
+    return review, records
+
+
+def confirmation(workspace, commit, pipeline, raw):
+    report = read(workspace / "confirmed-execute-config.json")
+    summary = (workspace / compiler.SUMMARY).read_bytes()
+    check(report["confirmation"]["summary_sha256"] == digest(summary)
+          and compiler.canonical({k: v for k, v in report.items() if k != "confirmation"}) ==
+          compiler.canonical(json.loads(summary)), "validation summary differs from the confirmation")
+    _, publication = compiler.candidate_pack(workspace, commit, pipeline)
+    check(raw == compiler.publication_bytes(workspace), "publication and injection YAML bytes differ")
+    check(compiler.passed(report["cases"]) and report["result"] == "passed"
+          and report["commit"] == commit and report["pipeline_id"] == pipeline
+          and report["pack"] == publication and publication["member_sha256"] == digest(raw),
+          "unconfirmed publication member or archive")
+    return report
 
 
 def collect(workspace, dest):
@@ -158,29 +283,32 @@ def collect(workspace, dest):
     tag = os.environ.get("CIRCLE_TAG") or ""
     check(p["id"] == pipeline and p["project_slug"] == "gh/" + ORB and p["vcs"]["revision"] == commit
           and (p["vcs"].get("tag") or "") == tag, "wrong pipeline identity")
-    target = "v" + read(SOURCE / BASELINE)["target_release"]
     docs = documents(commit)
+    target = "v" + read(SOURCE / BASELINE)["target_release"]
+    check(target == "v" + V3, "adopted target differs from CI")
     pack = read(workspace / "omitted-pack/pack.json")
     raw = (workspace / "omitted-pack/orb.yml").read_bytes()
     check(pack["orb_commit"] == commit and pack["pipeline_id"] == pipeline
-          and digest(raw) == pack["yaml_sha256"], "different ordinary injection member")
-    examples = yaml.safe_load(raw)["examples"]
-    for path in review_rules.EXAMPLES:
-        ref = examples[Path(path).stem]["usage"]["orbs"]["ansible-lint"]
-        check(ref == "orbss/ansible-lint@" + target[1:], "wrong reference in the actual pack: " + path)
-    confirmed = read(workspace / "confirmed-execute-config.json")
-    _, publication = compiler.candidate_pack(workspace, commit, pipeline)
-    check(confirmed["result"] == "passed" and confirmed["commit"] == commit and confirmed["pipeline_id"] == pipeline
-          and confirmed["pack"] == publication and publication["member_sha256"] == pack["yaml_sha256"],
-          "unconfirmed publication member or archive")
+          and pack["pipeline_number"] == p["number"] and pack["target_release"] == V3
+          and set(pack["jobs"]) == FIXTURES and digest(raw) == pack["yaml_sha256"],
+          "different ordinary injection member")
+    bundle.check_producer(pack, workspace / "omitted-pack")
+    public_examples(raw, target)
+    confirmed = confirmation(workspace, commit, pipeline, raw)
     workflows = {SETUP: pack["pack_workflow"], TEST: workflow}
     jobs = statuses(pipeline, workflows)
     check(jobs[SETUP + "/orb-tools/pack"]["number"] == pack["pack_job"], "different setup pack job")
-    count = tag_graph(api(f"pipeline/{pipeline}/config"), raw, commit, pipeline, p["number"], target, dest)
+    check(confirmed["job_url"] == jobs[TEST + "/validate-execute-config"]["url"]
+          and confirmed["confirmation"]["job_url"] == jobs[TEST + "/verify-execute-config-evidence"]["url"],
+          "different validation or confirmation job")
+    config = api(f"pipeline/{pipeline}/config")
+    check(digest(config["source"].encode()) == pack["continued_source_sha256"], "different continuation source")
+    count = tag_graph(config, raw, commit, pipeline, p["number"], target, dest)
     review, records = job_evidence(jobs, commit, pipeline, tag, target, workspace, pack, confirmed, dest)
     return {"result": "passed", "commit": commit, "pipeline_id": pipeline, "pipeline_number": p["number"],
             "workflow": workflow, "workflows": workflows, "event_tag": tag, "target_tag": target,
-            "yaml_sha256": pack["yaml_sha256"], "archive_sha256": publication["archive_sha256"],
+            "yaml_sha256": pack["yaml_sha256"], "archive_sha256": confirmed["pack"]["archive_sha256"],
+            "confirmed_sha256": digest((workspace / "confirmed-execute-config.json").read_bytes()),
             "producer": pack, "adopted_commit": ADOPTED, "documents": docs, "review": review,
             "jobs": jobs, "source_artifacts": records, "tag_test_count": count,
             "job_url": os.environ["CIRCLE_BUILD_URL"], "checked_at_utc": datetime.now(timezone.utc).isoformat()}

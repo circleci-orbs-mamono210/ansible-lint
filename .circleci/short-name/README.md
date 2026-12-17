@@ -23,7 +23,7 @@ B と独立ジョブの診断は0件。独立2件は対照4件の欠落を補わ
 role の比較元は `f8a2fbeb5843df6532f6d9eed2c45b2c94854c3d`。こちらには既に旧候補があるため、
 設定へ再挿入せず、ZIP 内の設定で置き換える。
 
-#5624 で統合後、Orb の候補コミットのルートで、同じパイプラインの
+Orb の候補コミットのルートで、同じパイプラインの
 `omitted-roles/evidence.py pack` が通常の注入用 pack から作ったディレクトリを使用する。
 `PACK` は `pack.json`、`caller.yml`、`orb.yml` がそろった場所、`ZIP` は出力先。
 Python と PyYAML が必要。既存 ZIP の再照合には2行目だけを使う。
@@ -72,7 +72,8 @@ python3 -B .circleci/short-name/check_observation.py "$ZIP" "$WORK"
 
 両リポジトリの実行結果を合わせた公開前判定は #5626 で扱う。個々の検査結果だけで公開を決めない。
 
-## v2.1.0 の互換経路
+## v2.1.0 の記録
 
-#5624 の切り替えまでは、対象版オプションのない既存 CI が従来の4ジョブ用 ZIP を生成する。
-旧版の role.py と verify_short.py はその検査用で、v3 の6実行の確認には使えない。
+`bundle.py` の生成コマンドは 3.0.0 専用で、対象版の省略や旧版 pack を拒否する。
+`role.py` と `verify_short.py` は旧版の4ジョブの記録を再現するために残している。
+`release_decision.py` は v2.1.0 の判定専用で、v3 候補の公開可否を判定できない。

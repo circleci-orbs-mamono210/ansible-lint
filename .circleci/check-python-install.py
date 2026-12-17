@@ -35,23 +35,26 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+# The checker runs under -I. Load only the sibling helper from this checkout.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runtime_roles
+
 EVIDENCE = Path("/tmp/ansible-lint-python-install-evidence")
 # Working state between the steps. It is not stored as an artifact.
 STATE = Path("/tmp/ansible-lint-python-install-state")
 ROOT_NAME = ".orbss-ansible-lint"
 PROBE_VERSION = "0.0.0-ansible-lint-orb-probe"
 # The pinned external role of the fixtures, as in .circleci/integration-test.py.
-EPEL = "747af654d2a2e05c1cfabce9c0b79b2a1eae3650"
+EPEL = runtime_roles.PIN
 EPEL_REPOSITORY = "https://github.com/ansible-roles-mamono210/epel"
-REPOSITORY = "https://github.com/circleci-orbs-mamono210/ansible-lint"
 ROLES = Path("/tmp/ansible-lint-installed-roles")
 GIT_EVIDENCE = Path("/tmp/ansible-lint-ci-evidence")
-PLAYBOOK = ["install", "-r", "roles/requirements.yml"]
 MOLECULE = ["install", "-r", "molecule/default/requirements.yml"]
 # CircleCI Docker resource classes: CPU cores and memory in bytes.
 RESOURCE_CLASSES = {"small": (1.0, 2 * 1024 ** 3), "medium": (2.0, 4 * 1024 ** 3)}
 
-# One entry for each input of the new path. The fixtures, the flags of execute
+# One entry for each input of the new path. The fixtures
 # and the pinned role are those of the existing path, so that results can be
 # compared (tests/README.md).
 #   fixture   directory copied into the empty working directory
@@ -69,25 +72,13 @@ CASES = {
     # The same playbook without the probe file: the input of normal-test.
     "plain": {"fixture": "tests/fixtures/normal", "probe": False, "galaxy": [], "roles": [],
               "lint": "exact", "marker": False, "resource_class": "small"},
-    # Both flags false, but Molecule requirements exist.
+    # Only Molecule requirements exist.
     "molecule": {"fixture": "test_resources", "probe": False, "galaxy": [MOLECULE],
                  "roles": [["mamono210.epel", EPEL]],
                  "lint": "passed", "marker": True, "resource_class": "small"},
-    "role": {"fixture": "test_resources", "probe": False, "galaxy": ["SELF", MOLECULE],
-             "roles": [["ansible-lint", "COMMIT"], ["mamono210.epel", EPEL]],
-             "lint": "passed", "marker": True, "resource_class": "small"},
-    "playbook": {"fixture": "tests/fixtures/playbook", "probe": False,
-                 "galaxy": [PLAYBOOK, MOLECULE],
-                 "roles": [["fixture_playbook_epel", EPEL], ["fixture_molecule_epel", EPEL]],
-                 "lint": "passed", "marker": True, "resource_class": "small"},
-    "both": {"fixture": "tests/fixtures/playbook", "probe": False,
-             "galaxy": ["SELF", PLAYBOOK, MOLECULE],
-             "roles": [["ansible-lint", "COMMIT"], ["fixture_playbook_epel", EPEL],
-                       ["fixture_molecule_epel", EPEL]],
-             "lint": "passed", "marker": True, "resource_class": "small"},
     "resource-class": {"fixture": "tests/fixtures/playbook", "probe": False,
-                       "galaxy": [PLAYBOOK, MOLECULE],
-                       "roles": [["fixture_playbook_epel", EPEL], ["fixture_molecule_epel", EPEL]],
+                       "galaxy": [MOLECULE],
+                       "roles": [[runtime_roles.SCENARIO_ROLE, EPEL]],
                        "lint": "passed", "marker": True, "resource_class": "medium"},
     "negative": {"fixture": "tests/fixtures/negative", "probe": False, "galaxy": [], "roles": [],
                  "lint": "violation", "marker": False, "resource_class": "small"},
@@ -304,25 +295,6 @@ def resource_limits():
             "processors_visible": os.cpu_count()}
 
 
-def expected_galaxy_calls(case, commit):
-    calls = []
-    for call in CASES[case]["galaxy"]:
-        calls.append(["install", "git+" + os.environ.get("CIRCLE_REPOSITORY_URL", "") + "," + commit]
-                     if call == "SELF" else list(call))
-    return calls
-
-
-def expected_roles(case, commit):
-    return [[name, commit if version == "COMMIT" else version] for name, version in CASES[case]["roles"]]
-
-
-def repository_name(url):
-    # The identity of a GitHub repository, without credentials or queries.
-    if url.startswith("git@github.com:"):
-        url = "https://github.com/" + url.split(":", 1)[1]
-    return url[:-4] if url.endswith(".git") else url
-
-
 def clean_lines(raw):
     # The normalization of .circleci/negative-test.py: remove presentation
     # only, reject other control codes, and count each stripped line.
@@ -449,7 +421,7 @@ def context(source, lock, image_lock, case):
     return {
         "observed_at": now(),
         "ticket": 5537,
-        "expanded_by": 5557 if case == "both" else 5539,
+        "expanded_by": 5624 if case in runtime_roles.PLAYBOOK_CASES else 5539,
         "case": case,
         "commit": os.environ.get("CIRCLE_SHA1"),
         "job": os.environ.get("CIRCLE_JOB"),
@@ -865,10 +837,13 @@ def after_install(source):
     exports = ["\n# python-install-test: observers of the commands that execute calls\n"
                "export PATH=%s:\"$PATH\"\n" % shlex.quote(str(observers))]
     if case != "normal":
-        # As on the existing path (.circleci/integration-test.py and
-        # record-evidence.py): roles go to a directory of the test, and the
-        # unchanged Git observer records the revision of every role archive.
-        ROLES.mkdir(exist_ok=False)
+        # Keep the playbook fixture on the normal lookup paths. An override
+        # prevents lint from finding the role it installs in the project cache.
+        if case in runtime_roles.PLAYBOOK_CASES:
+            runtime_roles.snapshot("clean")
+        else:
+            ROLES.mkdir(exist_ok=False)
+            exports.append("export ANSIBLE_ROLES_PATH=%s\n" % shlex.quote(str(ROLES)))
         GIT_EVIDENCE.mkdir(exist_ok=False)
         helper = GIT_EVIDENCE / "record-evidence.py"
         shutil.copyfile(source / ".circleci/record-evidence.py", helper)
@@ -880,10 +855,8 @@ def after_install(source):
         git_wrapper.write_text("#!/bin/sh\nexec %s -I %s git \"$@\"\n" % (
             shlex.quote(sys.executable), shlex.quote(str(helper))), encoding="utf-8")
         git_wrapper.chmod(0o755)
-        exports.append("export ORB_EVIDENCE_REAL_GIT=%s\nexport PATH=%s:\"$PATH\"\n"
-                       "export ANSIBLE_ROLES_PATH=%s\n" % (
-                           shlex.quote(real_git), shlex.quote(str(git_wrapper.parent)),
-                           shlex.quote(str(ROLES))))
+        exports.append("export ORB_EVIDENCE_REAL_GIT=%s\nexport PATH=%s:\"$PATH\"\n" % (
+            shlex.quote(real_git), shlex.quote(str(git_wrapper.parent))))
         real["git"] = real_git
     with open(state["bash_env"], "a", encoding="utf-8") as stream:
         stream.write("".join(exports))
@@ -903,6 +876,8 @@ def observe(name, real, arguments):
     with calls.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps({"index": index, "name": name, "arguments": arguments,
                                  "real": real, "started_at": now()}) + "\n")
+    if name == "ansible-lint" and not arguments and load(STATE / "before.json")["case"] in runtime_roles.PLAYBOOK_CASES:
+        save(STATE / "before-lint.json", runtime_roles.snapshot("before"))
     result = subprocess.run([real, *arguments], capture_output=True, check=False)
     for stream_name, data in (("stdout", result.stdout), ("stderr", result.stderr)):
         (STATE / ("call-%d.%s" % (index, stream_name))).write_bytes(data)
@@ -937,15 +912,6 @@ def observe(name, real, arguments):
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
-def role_revision(name):
-    # ansible-galaxy writes the installed revision as "version: <value>".
-    text = (ROLES / name / "meta/.galaxy_install_info").read_text(encoding="utf-8")
-    match = re.search(r"^version: \'?\"?([^\s\'\"]+)\'?\"?\s*$", text, re.M)
-    if not match:
-        raise ValueError("No version in the install record of role " + name)
-    return match.group(1)
-
-
 def after_execute(source):
     source = Path(source).resolve()
     lock = load(source / "python-install-lock.json")
@@ -965,7 +931,7 @@ def after_execute(source):
         for stream_name in ("stdout", "stderr"):
             path = STATE / ("call-%d.%s" % (call["index"], stream_name))
             call[stream_name] = path.read_bytes().decode("utf-8", "replace") if path.exists() else None
-    galaxy = expected_galaxy_calls(case, state["commit"])
+    galaxy = settings["galaxy"]
     wanted = [["ansible-lint", ["--version"]], ["ansible", ["--version"]],
               ["ansible-community", ["--version"]]]
     wanted += [["ansible-galaxy", arguments] for arguments in galaxy]
@@ -1063,35 +1029,30 @@ def after_execute(source):
                     [name for name in added if name.split(os.sep)[0] != ".ansible"],
                     "state_record_sha256": file_hash(root / "state.json")})
 
-    traced = None
-    if settings["lint"] != "exact":
-        # After T14, so that this extra run cannot hide a change by execute.
-        lock_fixed = lock["fixed_information"]
-        traced = traced_lint(recorder, lock_fixed, root / "venv", root / "bin", final_code)
-
     if case != "normal":
-        # What execute fetched: the role revisions and the Git archives.
+        # Measure the actual job before T8 can fetch anything on a separate copy.
+        roles_dir = ROLES
+        role_snapshots = {}
+        if case in runtime_roles.PLAYBOOK_CASES:
+            roles_dir = Path.home() / ".ansible/roles"
+            role_snapshots = {"before": load(STATE / "before-lint.json"),
+                              "after": runtime_roles.snapshot("after")}
         roles, problems = [], []
-        for name, version in expected_roles(case, state["commit"]):
+        for name, version in settings["roles"]:
             try:
-                found = role_revision(name)
+                found = runtime_roles.revision(roles_dir / name)
             except (OSError, ValueError) as error:
                 found = None
                 problems.append(str(error))
             roles.append({"name": name, "expected": version, "installed": found})
-        present = sorted(path.name for path in ROLES.iterdir())
+        present = sorted(path.name for path in roles_dir.iterdir())
         records_file = GIT_EVIDENCE / "repositories.jsonl"
         records = [json.loads(line) for line in records_file.read_text(encoding="utf-8").splitlines()] \
             if records_file.exists() else []
         archives = [record for record in records if record.get("kind") == "installed-role-archive"]
         allowed = [[EPEL_REPOSITORY, EPEL]] if settings["roles"] else []
-        installs_self = "SELF" in settings["galaxy"]
-        repository_matches = (not installs_self
-                              or repository_name(os.environ.get("CIRCLE_REPOSITORY_URL", "")) == REPOSITORY)
-        if installs_self:
-            allowed.append([REPOSITORY, state["commit"]])
         seen = [[record["repository"], record["commit"]] for record in archives]
-        recorder.check("T17", "execute installed exactly the expected roles at the pinned revisions, every "
+        recorder.check("T17", "execute and lint installed their expected roles at the pinned revisions, every "
                        "Git archive came from an expected repository and commit, and the Git observer "
                        "recorded no error" if settings["roles"] else
                        "execute installed no role and fetched no Git archive",
@@ -1100,8 +1061,9 @@ def after_execute(source):
                        and all(item in allowed for item in seen)
                        and all(item in seen for item in allowed)
                        and not (GIT_EVIDENCE / "errors.jsonl").exists()
-                       and repository_matches,
-                       {"roles": roles, "roles_directory": str(ROLES), "roles_present": present,
+                       and len(archives) == len(roles) + bool(role_snapshots),
+                       {"roles": roles, "roles_directory": str(roles_dir), "roles_present": present,
+                        "role_snapshots": role_snapshots,
                         "archives": [{key: record.get(key) for key in ("repository", "commit", "tree",
                                                                        "archive_sha256")}
                                      for record in archives],
@@ -1111,6 +1073,12 @@ def after_execute(source):
     archives_file = GIT_EVIDENCE / "repositories.jsonl"
     if archives_file.exists():
         shutil.copyfile(archives_file, EVIDENCE / "git-archives.jsonl")
+    traced = None
+    if settings["lint"] != "exact":
+        # After T14, so that this extra run cannot hide a change by execute.
+        lock_fixed = lock["fixed_information"]
+        traced = traced_lint(recorder, lock_fixed, root / "venv", root / "bin", final_code)
+
     code = finish("after-execute", recorder, {
         "context": context(source, lock, image_lock, case),
         "observations": {"execute_outputs": [{key: call[key] for key in ("name", "arguments", "stdout", "stderr")}

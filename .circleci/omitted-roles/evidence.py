@@ -19,46 +19,24 @@ from check import LOCK, REPO, SOURCE, git, need, read, save
 sys.path.insert(0, str(SOURCE / ".circleci/role-handoff"))
 from verify import ORB, api, download, items, passed, select
 
-CASES = standard.LEGACY  # Imported by the 2.1.0 release graph until #5624.
+CASES = standard.CASES
 ROUTES = ("default", "python")
 CALLER = ".circleci/test-deploy.yml"
 V3 = "3.0.0"
 
 
 def plan():
-    """Build a preview of the standard jobs. Do not submit or edit the caller."""
+    """Extract the tracked configuration unchanged so tests cannot repair a stale caller."""
     caller = yaml.safe_load((SOURCE / CALLER).read_bytes())
-    prepare = caller["commands"]["prepare-omitted"]
-    setup = next(s["run"] for s in prepare["steps"] if "run" in s)
-    if "--target-release" not in setup["command"]:
-        setup["command"] += " --target-release 3.0.0"
-    definitions = {}
-    jobs = []
-    names = []
-    for route in ROUTES:
-        key = f"omitted-{route}"
-        definition = caller["jobs"][key]
-        definitions[key] = definition
-        definition["parameters"]["case"]["enum"] = list(standard.CASES)
-        steps = definition["steps"]
-        if not any(isinstance(s, dict) and "when" in s for s in steps):
-            steps.insert(steps.index("ansible-lint/execute"), {"when": {
-                "condition": {"equal": ["preinstall", "<< parameters.case >>"]},
-                "steps": [{"run": {
-                    "name": "Install the external role in a consumer step",
-                    "command": "python3 /tmp/omitted-orb/.circleci/omitted-roles/check.py preinstall /tmp/omitted-evidence",
-                }}],
-            }})
-        for case in standard.CASES:
-            name = f"omitted-{route}-{case}"
-            names.append(name)
-            jobs.append({key: {
-                "case": case, "name": name, "requires": ["omitted-pack"],
-                "filters": {"tags": {"only": "/.*/"}},
-            }})
-    jobs.append({"omitted-results": {"requires": names, "filters": {"tags": {"only": "/.*/"}}}})
-    return {"commands": {"prepare-omitted": prepare}, "jobs": definitions,
-            "workflows": {"test-deploy": {"jobs": jobs}}}
+    definitions = {f"omitted-{r}": caller["jobs"][f"omitted-{r}"] for r in ROUTES}
+    entries = caller["workflows"]["test-deploy"]["jobs"]
+    jobs = [row for row in entries if isinstance(row, dict)
+            and any(k in definitions or k == "omitted-results" for k in row)]
+    return {
+        "commands": {"prepare-omitted": caller["commands"]["prepare-omitted"]},
+        "jobs": definitions,
+        "workflows": {"test-deploy": {"jobs": jobs}},
+    }
 
 
 def digest(data):
@@ -126,7 +104,7 @@ def check_standard_steps(runs, route, case):
          else not steps, name + ": wrong consumer step")
 
 
-def check_config(caller, processed, compiled, raw, release="2.1.0"):
+def check_config(caller, processed, compiled, raw, release=V3):
     tracked = yaml.safe_load(caller)
     src = yaml.safe_load(processed)
     pack = yaml.safe_load(raw)
@@ -136,7 +114,7 @@ def check_config(caller, processed, compiled, raw, release="2.1.0"):
     )
     jobs = {}
     compiled_jobs = yaml.safe_load(compiled)["jobs"]
-    cases = standard.CASES if release == V3 else CASES
+    cases = CASES if release == V3 else standard.LEGACY
     for route in ROUTES:
         definition = tracked["jobs"]["omitted-" + route]
         steps = definition["steps"]
@@ -178,7 +156,7 @@ def check_config(caller, processed, compiled, raw, release="2.1.0"):
     return jobs
 
 
-def capture(dest, release="2.1.0"):
+def capture(dest, release=V3):
     sha, pipeline = os.environ["CIRCLE_SHA1"], os.environ["OMITTED_PIPELINE_ID"]
     need(git(SOURCE, "rev-parse", "HEAD") == sha, "foreign checkout")
     p = api("pipeline/" + pipeline)
@@ -228,7 +206,7 @@ def capture(dest, release="2.1.0"):
     )
 
 
-def aggregate(workspace, dest, release="2.1.0"):
+def aggregate(workspace, dest, release=V3):
     source = workspace / "omitted-pack"
     pack = read(source / "pack.json")
     sha, pipeline, workflow = (
@@ -247,7 +225,7 @@ def aggregate(workspace, dest, release="2.1.0"):
     need(pack.get("target_release", "2.1.0") == release, "unexpected pack target")
     v3 = release == V3
     specs = standard.inputs() if v3 else read(SOURCE / LOCK)
-    cases = standard.CASES if v3 else CASES
+    cases = CASES if v3 else standard.LEGACY
     expected = {f"omitted-{route}-{case}" for route in ROUTES for case in cases}
     need(
         set(pack["jobs"]) == expected
@@ -367,7 +345,7 @@ if __name__ == "__main__":
     agg.add_argument("workspace", type=Path)
     agg.add_argument("dest", type=Path)
     for command in (capture_parser, agg):
-        command.add_argument("--target-release", choices=("2.1.0", V3), default="2.1.0")
+        command.add_argument("--target-release", choices=("2.1.0", V3), default=V3)
     args = parser.parse_args()
     if args.command == "plan":
         print(yaml.safe_dump(plan(), sort_keys=False), end="")

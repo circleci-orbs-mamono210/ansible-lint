@@ -431,7 +431,7 @@ def main():
         a.add_argument("route", choices=("default", "python"))
         a.add_argument("work", type=Path)
         a.add_argument("provenance", type=Path)
-        a.add_argument("--target-release", choices=("2.1.0", "3.0.0"), default="2.1.0")
+        a.add_argument("--target-release", choices=("2.1.0", "3.0.0"), default="3.0.0")
     for name in ("preinstall", "before", "verify", "check", "cleanup"):
         sub.add_parser(name).add_argument("work", type=Path)
     a = p.parse_args()

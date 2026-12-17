@@ -7,7 +7,8 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "omitted-roles"))
-from evidence import CASES, ROUTES
+from evidence import ROUTES, V3
+from standard import CASES
 
 regression = importlib.import_module("runtime-regression")
 SETUP = "lint-pack"
@@ -16,11 +17,12 @@ CONTINUE = SETUP + "/orb-tools/continue"
 GATE = TEST + "/release-gate"
 PUBLISH = TEST + "/orb-tools/publish"
 FIXTURES = {f"omitted-{route}-{case}" for route in ROUTES for case in CASES}
+REGRESSIONS = regression.execute_jobs(V3)
 REQUIRED = {
     SETUP: {"orb-tools/lint", "orb-tools/pack", "orb-tools/review", "shellcheck/check", "orb-tools/continue"},
     TEST: {"omitted-pack", "omitted-results", "orb-tools/pack", "validate-execute-config",
            "verify-execute-config-evidence", "runtime-regression", "release-gate", "orb-tools/publish",
-           *FIXTURES, *regression.DEFAULT, *regression.PYTHON, *regression.INSTALL_JOBS},
+           *FIXTURES, *REGRESSIONS, *regression.INSTALL_JOBS},
 }
 ALL = {scope + "/" + name for scope, names in REQUIRED.items() for name in names}
 
@@ -62,8 +64,7 @@ def inventory(configs):
             deps = [scope + "/" + n for n in local]
             if scope == TEST and not local:
                 deps.append(CONTINUE)
-            runs = [step["run"] for step in d["jobs"][name]["steps"]
-                    if isinstance(step, dict) and isinstance(step.get("run"), dict)]
+            runs = runs_in(d["jobs"][name])
             graph[node] = {"requires": deps, "filters": params.get("filters", {}),
                            "steps": [r.get("name") or r["command"].partition("\n")[0] for r in runs]}
     return graph
@@ -82,10 +83,30 @@ def ancestors(nodes, root):
     return found
 
 
+def runs_in(definition):
+    return [step["run"] for step in definition["steps"]
+            if isinstance(step, dict) and isinstance(step.get("run"), dict)]
+
+
+def check_execute(jobs):
+    removed = {"PARAM_MOLECULE_ROLE_TEST", "PARAM_MOLECULE_PLAYBOOK_TEST"}
+    for job, definition in jobs.items():
+        for step in [definition, *runs_in(definition)]:
+            # CircleCI emits a list of maps for job-level environment entries.
+            env = step.get("environment", {})
+            for mapping in env if isinstance(env, list) else [env]:
+                check(isinstance(mapping, dict), job + ": malformed environment")
+                check(not removed.intersection(mapping), job + ": obsolete execute environment")
+    for job in FIXTURES | REGRESSIONS.keys():
+        commands = runs_in(jobs[job])
+        scenario = [i for i, r in enumerate(commands) if r.get("name") == "Install Molecule scenario requirements"]
+        lint = [i for i, r in enumerate(commands) if r["command"].strip() == "ansible-lint"]
+        check(len(scenario) == len(lint) == 1 and scenario[0] < lint[0], job + ": wrong execute expansion")
+
+
 def check_commands(configs):
     def runs(scope, job):
-        return [step["run"] for step in configs[scope]["jobs"][job]["steps"]
-                if isinstance(step, dict) and isinstance(step.get("run"), dict)]
+        return runs_in(configs[scope]["jobs"][job])
 
     def require_script(scope, job, text):
         check(any(text in r["command"] for r in runs(scope, job)), f"{scope}/{job}: missing {text}")
@@ -93,8 +114,11 @@ def check_commands(configs):
     for scope, purpose in ((SETUP, "injection"), (TEST, "publication")):
         for script in ("verify-packed-orb.sh", "test-compare-baseline.sh", "verify-packed-baseline.sh",
                        "verify-packed-install.sh"):
-            check(any(script in r["command"] and purpose in r["command"] for r in runs(scope, "orb-tools/pack")),
+            matches = [r["command"].split() for r in runs(scope, "orb-tools/pack")
+                       if script in r["command"] and purpose in r["command"]]
+            check(len(matches) == 1 and ("baseline" not in script or matches[0][-1] == V3),
                   f"{scope}/orb-tools/pack: missing {script} {purpose}")
+
     def environment(scope, job, name):
         matches = [r["environment"] for r in runs(scope, job) if r.get("name") == name]
         check(len(matches) == 1, f"{scope}/{job}: missing compiled step {name}")
@@ -111,17 +135,16 @@ def check_commands(configs):
     require_script(SETUP, "orb-tools/review", "verify-rc010.py")
     require_script(TEST, "validate-execute-config", "validate-execute-config.py check")
     require_script(TEST, "verify-execute-config-evidence", "validate-execute-config.py confirm")
-    require_script(TEST, "omitted-results", "evidence.py aggregate")
-    require_script(TEST, "runtime-regression", "runtime-regression.py")
+    for job, script in (("omitted-pack", "evidence.py pack"), ("omitted-pack", "short-name/bundle.py"),
+                        ("omitted-results", "evidence.py aggregate"), ("runtime-regression", "runtime-regression.py")):
+        check(any(script in r["command"] and "--target-release " + V3 in r["command"] for r in runs(TEST, job)),
+              f"{job}: missing {script} for {V3}")
     require_script(TEST, "release-gate", "release_gate.py")
-    for job in FIXTURES | set(regression.DEFAULT) | set(regression.PYTHON):
-        check(any(r["command"].strip() == "ansible-lint" for r in runs(TEST, job)), job + ": missing execute")
-    both = [r for r in runs(TEST, "both-flags-test") if "PARAM_MOLECULE_ROLE_TEST" in r.get("environment", {})]
-    check(len(both) == 1 and all(both[0]["environment"].get(k) is True for k in
-          ("PARAM_MOLECULE_ROLE_TEST", "PARAM_MOLECULE_PLAYBOOK_TEST")), "default both flags did not compile to true")
+    check_execute(configs[TEST]["jobs"])
     publish = runs(TEST, "orb-tools/publish")
-    guard, = [i for i, r in enumerate(publish) if "release-gate.json" in r["command"]
-              and "confirmed-execute-config.json" in r["command"]]
+    required = ("release-gate.json", "confirmed-execute-config.json", f"baseline-{V3}-publication.json",
+                "cmp omitted-pack/orb.yml", ".confirmed_sha256")
+    guard, = [i for i, r in enumerate(publish) if all(text in r["command"] for text in required)]
     action, = [i for i, r in enumerate(publish) if r.get("environment", {}).get("ORB_VAL_PUB_TYPE") == "production"]
     check(guard < action, "production runs before the evidence check")
 
@@ -133,6 +156,7 @@ def blockers(statuses, expected):
 def evaluate(graph, tag, statuses):
     active = {n: row for n, row in graph.items() if tag_included(row["filters"], tag)}
     check(ALL <= active.keys(), "tag filters exclude: " + ", ".join(sorted(ALL - active.keys())))
+    check(ALL == active.keys(), "unexpected tag jobs: " + ", ".join(sorted(active.keys() - ALL)))
     check(ALL <= ancestors(active, PUBLISH), "production does not wait for all mandatory jobs")
     check(ALL - {PUBLISH} <= ancestors(active, GATE), "release-gate does not wait for all validation jobs")
     bad = blockers(statuses, ALL - {PUBLISH})

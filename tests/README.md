@@ -1,192 +1,244 @@
-# Ansible lint Orb integration tests
+# Ansible lint Orb integration tests for 3.0.0
 
-The seven default-executor jobs below use the public `ansible-lint/execute` from the same commit's
-packed Orb, injected by orb-tools 12.5.0. Only production publish receives
-`CIRCLECI_ORBS`. No test needs a dev publish or publishing token.
+Use [contract §25](../docs/python-install-contract.md#25-public-contract-for-300)
+for this release. The [earlier release checks](#earlier-release-checks)
+describe their own versions. Run the commands below from the repository root.
 
-| Job | Local input | Public parameters | Required observation |
-| --- | --- | --- | --- |
-| `normal-test` | `tests/fixtures/normal/playbook.yml` | Both default to false | Exactly one Ansible file processed, zero failures/warnings, exit 0; no dependency install |
-| `role-test` | `test_resources/` | `molecule_role_test: true` | Install this repository at `CIRCLE_SHA1`, then the fixed Molecule dependency; lint succeeds |
-| `playbook-test` | `tests/fixtures/playbook/` | `molecule_playbook_test: true` | Install both requirements files, verify both distinct role names/revisions; lint succeeds |
-| `both-flags-test` | `tests/fixtures/playbook/` | Both `true` | Install the consumer at its current revision, then the playbook and Molecule roles, before the argument-free lint |
-| `negative-test` | `tests/fixtures/negative/playbook.yml` | Both default to false | Real exit 2, exactly one `name[missing]` at `playbook.yml:6`; only the separately recorded notices below may accompany it |
-| `resource-class-test` | Playbook fixture | Playbook flag, executor `resource_class: medium` | Same dependency assertions and successful lint in the explicit resource class |
-| `custom-image-test` | Playbook fixture | Playbook flag, explicit separate image digest | Required executables/versions, both dependency installs and successful lint |
+## Two supported calls
 
-Checkout is kept at `/tmp/ansible-lint-orb-source`; each job copies only its fixture
-into an initially empty `/tmp/ansible-lint-case`. The normal and negative cases
-contain only `playbook.yml`, with no `molecule/`, role requirements or inherited
-repository lint configuration. The existing role fixture uses lowercase `true`
-so it also passes without the repository-level `truthy: disable` setting.
-The playbook test no longer clones an external WordPress repository.
+The [default example](../src/examples/example.yml) and
+[Python example](../src/examples/lint-with-install.yml) give the following
+configuration for consumers once 3.0.0 is published. In CI, orb-tools 12.5.0
+injects the candidate from this commit in place of the Registry reference.
 
-The playbook fixture carries `.ansible-lint` with `project_dir: .`. This keeps
-its lint project/cache rooted at the fixture even when CI runs outside a Git
-checkout. Without a marker, ansible-lint discovers the filesystem root and may
-lint external installed roles as project input. Dependency installation, version
-checks and Ansible syntax loading remain enabled; no lint rule is skipped.
-Setup checks the discovered playbook project root before execute.
+```yaml
+version: 2.1
+orbs:
+  ansible-lint: orbss/ansible-lint@3.0.0
+jobs:
+  lint-default:
+    executor: ansible-lint/default
+    steps:
+      - checkout
+      - ansible-lint/execute
+  lint-python:
+    executor: ansible-lint/python
+    steps:
+      - checkout
+      - ansible-lint/install
+      - ansible-lint/execute
+workflows:
+  verify:
+    jobs:
+      - lint-default
+      - lint-python
+```
 
-## Runtime regressions for 2.1.0 (#5590)
+Both calls show the tool versions, install each matching
+`molecule/*/requirements.yml` and run `ansible-lint` without arguments.
+The Orb returns the actual exit code. Lint resolves declared external roles
+and namespaced references to the checkout under the conditions in §25.2.
+When a separate task needs an earlier installation, the consumer runs it
+in its own step after tool preparation and before `execute`.
 
-`runtime-regression` runs after the default and Python regression jobs and
-`omitted-results`. Its `runtime-regression/runtime-regression.json` artifact
-identifies the candidate commit, pipeline, workflow, actual inline Orb YAML
-digest, source job URLs, observed Galaxy arguments and installed revisions.
-The two self-install checks use the URL and SHA of the CircleCI project calling
-the Orb. The separate epel short-name test is documented under #5587.
+## Offline checks
 
-| Flags | Required Galaxy calls in order, before lint |
-| --- | --- |
-| Role only | Consumer repository at its current SHA, then the scenario requirements |
-| Playbook only | Playbook requirements, then the scenario requirements |
-| Both | Consumer repository, playbook requirements, then the scenario requirements |
-| Both omitted on the scenario fixture | Scenario requirements only |
+The commands below use Python 3 with PyYAML, Git, Bash, jq, Mike Farah's yq v4, tar and
+`sha256sum`. These checks use local fixtures and controlled test inputs.
 
-For the last row the job reads this workflow's two #5586 C5 receipts and
-`scenario-controls.json`. It checks the fixed input commit and path against
-`tests/fixtures/omitted/inputs.json`, the candidate and actual pack against the
-current checkout, both job identities, the pre-lint Galaxy call and lint exit 0.
-If either receipt is missing or belongs to a different candidate, repeat the
-omitted scenario jobs and aggregation for that candidate.
+```bash
+set -eu
+python3 -B -m unittest discover -s .circleci/omitted-roles -v
+python3 -B -m unittest discover -s .circleci/short-name -v
+python3 -B .circleci/role-handoff/test_verify.py
+python3 -B .circleci/test-negative-test.py
+python3 -B .circleci/test-runtime-regression.py
+python3 -B .circleci/test-validate-execute-config.py
+python3 -B .circleci/test-release-gate.py
+bash .circleci/test-compare-baseline.sh local "$(mktemp -d)" 3.0.0
+```
 
-The normal fixture must exit 0. The negative fixture must exit 2 with one
-`name[missing]` at `playbook.yml:6`. Both routes record the real no-argument
-invocation. An unrecognised diagnostic fails the job. The default job stores
-the raw `1.stdout`, `1.stderr`, `1.result.json` and `verification.json` in
-`negative-evidence/`; the Python job stores `negative-<index>.stdout`,
-`.stderr` and `.json` in `python-install-evidence/` before returning from the
-observer. On a retry, retain both job URLs and outputs. The summary lists
-negative runs from each attempt of the same pipeline. If an extra warning
-recurs, investigate its cause and rerun the required regressions on the
-corrected candidate before accepting it.
+The comparator suite checks the [prototype](fixtures/v3-prototype/README.md)
+against its build record. The positive fixture comes from the saved archive.
+The comparison policy comes from a separate
+[list of approved changes](baseline/expected-differences-2.1.0-to-3.0.0.json).
+For example, changing only an expected step name or dropping the script's
+last newline in that list must fail with the archive held fixed. Reserve
+the prototype for preliminary checks. Both CI pack jobs must still verify
+their own archives.
 
-## Compile-time checks for the execute parameters (#5555, #5589)
+## Pipeline and evidence
 
-In the `test-deploy` workflow, `validate-execute-config` attaches the workspace
-of its required `orb-tools/pack` job. It checks the commit, pipeline ID and
-successful 2.1.0 comparison with the 2.0.0 baseline in `baseline-publication.json`,
-then verifies the SHA-256 of `orb_source.tar.gz` and its `./orb.yml` member.
-It embeds that member as `orbs.ansible-lint` in each consumer config. Each config
-calls `ansible-lint/execute` after checkout in the `verify` workflow's `consumer` job.
-The job submits the config to CircleCI's `POST /api/v3/configs/compile` over
-anonymous HTTPS. Both verification jobs run without a publishing context.
+A branch run has five jobs in [lint-pack](../.circleci/config.yml) and
+39 in [test-deploy](../.circleci/test-deploy.yml). A production tag adds
+`orb-tools/publish`. Only that job uses the publishing context. No test
+requires a dev publish.
 
-Each cell gives the input filename without its `.yml` extension. CircleCI must
-accept all nine and expand the command with the two boolean values from that
-cell. Each omitted argument resolves to `false`.
+| Workflow | Required jobs | Count |
+| --- | --- | ---: |
+| `lint-pack` | `orb-tools/lint`, `orb-tools/pack`, `orb-tools/review`, `shellcheck/check`, `orb-tools/continue` | 5 |
+| `test-deploy` | `orb-tools/pack`, `validate-execute-config`, `verify-execute-config-evidence` | 3 |
+| `test-deploy` | `omitted-pack`, 16 standard jobs, `omitted-results` | 18 |
+| `test-deploy` | 12 execute regressions, four executor/install checks, `runtime-regression` | 17 |
+| `test-deploy` | `release-gate` | 1 |
 
-| `molecule_role_test` | `molecule_playbook_test` omitted | `molecule_playbook_test: false` | `molecule_playbook_test: true` |
-| --- | --- | --- | --- |
-| omitted | `omitted` | `playbook-false` | `playbook` |
-| `false` | `role-false` | `both-false` | `role-false-playbook-true` |
-| `true` | `role` | `role-true-playbook-false` | `both` |
+### Injection and publication packs
 
-For each key, the check compares explicit `false` with omission while holding
-the other key at each of its three settings. The seventh comparison checks
-`both-false` directly against `omitted`. Each pair must have identical complete
-`jobs.consumer.steps` after parsing. The comparison preserves sequence order,
-scalar types, command text and significant newlines. The summary records both
-step-list hashes and the result for each pair.
+Each `orb-tools/pack` job reads `./orb.yml` from its own
+`dist/orb_source.tar.gz`. Keep both jobs' `packed-orb-structure` artifacts.
+Use `injection` for `<purpose>` in setup and `publication` in continuation.
 
-For each old key (`molecule-role-test`, `molecule-playbook-test`), three separate
-configs supply it alone as `true`, alone as `false`, or as `false` alongside the
-corresponding new key set to `true`. Only a completed compiler rejection with a
-single diagnostic through `verify`, `consumer` and `ansible-lint/execute`, ending
-in `Unexpected argument(s): <old key>`, satisfies the case. Authentication,
-transport and unrelated configuration errors fail validation.
+| Step | Evidence | Acceptance |
+| --- | --- | --- |
+| `verify-packed-orb.sh` | `<purpose>.json`, `orb-<purpose>.yml` | The final step runs exactly `ansible-lint`. Only `command` and an optional string `name` are allowed in that run. |
+| `test-compare-baseline.sh` | `baseline-self-test-3.0.0-<purpose>.json` | All 39 cases in `bash .circleci/test-compare-baseline.sh --v3-plan` have their expected results. No failures or skips. |
+| `verify-packed-baseline.sh` | `baseline-3.0.0-<purpose>.json` | The preceding self-test belongs to this job, pipeline, commit and purpose. The comparison ran and returned `adopted-differences`. |
+| `verify-packed-install.sh` | `install-<purpose>.json` | The embedded install script, fixed tool set, default Python image and direct Docker job match their sources. |
 
-`execute-config-evidence` contains every input, saved compiler response, successful
-expansion and `execute-config-summary.json`. The summary records the candidate SHA,
-pipeline ID, pack and validation job URLs, archive and member hashes, observed
-flags, exact rejection messages and the seven comparisons. `verify-execute-config-evidence`
-attaches the same pack, checks the submitted fixtures against it and recomputes
-the results from the saved responses and compiled files. Its `confirmed-execute-config.json`
-records the verifier job URL and the upstream summary hash. The production publish
-job consumes this confirmed result and matches its commit, pipeline ID and archive hash.
+The [identity record](baseline/orbss-ansible-lint-2.1.0.json) selects the
+[2.1.0 Registry source](baseline/orbss-ansible-lint-2.1.0.yml). Verify its
+size and SHA-256 before comparison. Require exactly the executors `default`
+and `python`, commands `execute` and `install`, and no public jobs. Compare
+all four definitions. Only four paths in `commands.execute` may differ.
+The mappings `parameters` and `steps[2].run.environment` disappear in full.
+The `steps[2].run.name` and `steps[2].run.command` values change. Every
+observed change must match the list in both directions, including types,
+order in sequences, spaces and final newlines. A key present with a null
+value fails an absence check.
 
-## v2.0.0 release checks (#5557)
+Compare the two YAML files byte for byte, including the final newline.
+Record each archive's own hash separately. Check the Orb description and
+both examples separately from the four definitions.
 
-The setup workflow runs `orb-tools/review` with RC010 enabled. In
-`circleci/orb-tools@12.5.0`, RC010 checks the basenames of `*.yml` files in
-`src/jobs`, `src/commands` and `src/executors` and their top-level parameter
-names for hyphens. The two findings against v1.1.0 were the `execute` parameters
-`molecule-role-test` and `molecule-playbook-test`. The example file
-`src/examples/lint-with-install.yml` and the job defined inside the example are
-outside the directories inspected by this rule.
-[RC010 implementation at 78fe512](https://github.com/CircleCI-Public/orb-tools-orb/blob/78fe512bb2b1355667ef0f53bb8e7518f519332c/src/scripts/review.bats#L198-L229)
+### Configuration processing
 
-In the review job, open the Tests tab or the JUnit XML under `naming-review`.
-The post-step requires exactly one RC010 result and fails on a skipped, failed,
-missing or duplicate result. `naming-review/rc010.json` associates the result
-with the checked-out SHA, pipeline ID, job URL and rule source.
+`validate-execute-config` checks the publication report, archive and member
+hashes from its workspace, then embeds that member in 14 isolated consumer
+configs. It submits each config to CircleCI's `POST /api/v3/configs/compile`
+over anonymous HTTPS. Rejected inputs stay outside the running continuation.
 
-`python-both-flags-test` uses the standard Python path with checkout,
-`ansible-lint/install` and `ansible-lint/execute`. It sets both
-`molecule_role_test` and `molecule_playbook_test` to true. The existing
-`tests/fixtures/playbook` supplies one playbook requirements file and one
-Molecule requirements file. The job observes three real `ansible-galaxy`
-calls, in this order.
+| Input | Cases | Required result |
+| --- | ---: | --- |
+| Bare `execute` on each standard path | 2 | Both compile. The expanded steps include one execute sequence and no removed environment variables. Only the Python path runs `install`. |
+| `molecule_role_test` or `molecule_playbook_test` alone | 4 | Reject each key with both `true` and `false`. |
+| Both underscore keys | 4 | Reject every boolean pair, including two explicit `false` values. Record the returned diagnostics. |
+| `molecule-role-test` or `molecule-playbook-test` alone | 4 | Reject each earlier spelling with both boolean values. |
 
-| Order | Arguments to `ansible-galaxy` | Installed role | Expected revision |
-| --- | --- | --- | --- |
-| 1 | `install git+${CIRCLE_REPOSITORY_URL},${CIRCLE_SHA1}` | `ansible-lint` | Candidate `CIRCLE_SHA1` |
-| 2 | `install -r roles/requirements.yml` | `fixture_playbook_epel` | `747af654d2a2e05c1cfabce9c0b79b2a1eae3650` |
-| 3 | `install -r molecule/default/requirements.yml` | `fixture_molecule_epel` | `747af654d2a2e05c1cfabce9c0b79b2a1eae3650` |
+Require a compiler rejection for the supplied undefined arguments before
+any job starts. For a pair, check both names in the diagnostic once each,
+regardless of order. Transport errors, authentication failures and unrelated
+syntax errors fail the check. Keep the inputs, compiler responses,
+successful expansions and `execute-config-summary.json` under
+`execute-config-evidence`. The separate `verify-execute-config-evidence`
+job checks the same archive and replays all 14 results from the saved
+files. It writes `confirmed-execute-config.json` for the release checks.
 
-In `python-install-evidence/python-install.json`, T12 records the call order
-and the real exit codes, including the final no-argument lint returning 0.
-T13 requires at least one processed file and zero failures and warnings.
-T17 checks the three installed roles, their versions and the observed Git
-archives. The raw archive observations are in `git-archives.jsonl` in the
-same artifact directory.
+### Standard runtime checks
 
-The release candidate keeps both single-flag cases on each executor
-(`role-test`, `playbook-test`, `python-role-test`, `python-playbook-test`).
-`python-molecule-test` still installs the Molecule dependency with both flags
-false. `negative-test` and `python-negative-test` each require the real lint
-exit code 2 and exactly the expected `name[missing]` violation.
+Run each input once per default image. The two job names are
+`omitted-default-<input>` and `omitted-python-<input>`. Each job starts
+with an independent, clean Git project root. Keep lint dependency
+installation enabled and the sources reachable. At lint startup,
+`ANSIBLE_HOME`, `ANSIBLE_LIBRARY`, `ANSIBLE_ROLES_PATH` and
+`ANSIBLE_COLLECTIONS_PATH` must all be unset. An empty value or a missing
+observation fails verification.
 
-Production publish requires all six default-path jobs, the fourteen Python-path
-and install regression jobs from #5539, the new both-flags job, the continuation
-pack, and both configuration-validation jobs. All prerequisites accept release
-tags. Before publishing, the job requires the confirmed summary from its own
-workflow workspace and checks its successful result, commit, pipeline ID and
-the SHA-256 of the exact pack it will publish. A missing confirmation stops
-publication even if a filter omitted an upstream job.
+| Input | Expected observation | Lint exit |
+| --- | --- | ---: |
+| `external` | Lint installs the pinned external role and resolves it from its cache. | 0 |
+| `self` | The namespaced role resolves to this checkout with zero self installs. | 0 |
+| `scenario` | The Orb installs only the scenario role before lint. | 0 |
+| `none` | No role installation. | 0 |
+| `mixed` | The Orb installs the scenario dependency, then lint installs the distinct playbook dependency. | 0 |
+| `preinstall` | A separate consumer step installs the external role before execute. Verify the installation and lint's actual resolution independently. | 0 |
+| `normal` | Lint processes the standalone playbook with no findings. | 0 |
+| `negative` | Exactly one `name[missing]` at `playbook.yml:6`. | 2 |
 
-For #5558, use the full candidate SHA and pipeline ID to join the review,
-both packs' `packed-orb-structure/baseline-injection.json` and
-`baseline-publication.json` and their self-tests, the six-case
-`execute-config-summary.json`, and the integration jobs above. If the SHA
-changes, repeat the full candidate pipeline. The release tag, RC011 on the
-actual tag and the Registry publication are recorded in #5558.
+Use the [standard input records](../.circleci/omitted-roles/README.md)
+to check installation source, revision, order, effective settings and
+resolved paths. `omitted-results` checks all 16 job identities and receipts
+and saves `summary.json` and `scenario-controls.json`. The latter carries
+the two scenario results into the regression checks.
 
-## Dependency observations
+### Independent runtime regressions
 
-`integration-test.py` wraps `ansible-galaxy` only inside the test job, forwards its
-arguments/environment/status unchanged and records its calls. Required install
-calls must precede the final linter invocation. The linter's read-only
-`collection list --format=json` query is distinguished from installation.
-Installed `.galaxy_install_info` versions and actual Git archive revisions are
-checked. Both playbook dependency aliases point to the fixed epel commit
-`747af654d2a2e05c1cfabce9c0b79b2a1eae3650`; using two names proves both paths.
-The role case additionally checks the current repository's archive at the actual
-`CIRCLE_SHA1`. GitHub/network availability remains a dependency.
+`runtime-regression` checks 12 execute reports and the four executor/install
+job results. Its `runtime-regression/runtime-regression.json` identifies the
+commit, pipeline, workflow, injection YAML, job URLs, report hashes,
+installations and actual lint results. Recheck the scenario controls against
+the same workflow's two original receipts. The regressions have separate
+fixtures and environment settings and cannot replace any standard job.
 
-Positive tests capture the real linter without changing its arguments or
-return code. They require one `--version` and one no-argument lint call, successful
-statuses, and a nonzero processed-file count. Normal use requires exactly one
-processed/encountered file. This supplements the public execute step's success.
+| Default job | Python job | Required outcome |
+| --- | --- | --- |
+| `normal-test` | `python-install-test`, `python-direct-docker-test` | One playbook processed, no dependency installation, exit 0. Python jobs also carry a `.python-version` probe. |
+| `negative-test` | `python-negative-test` | Exit 2 with the single expected violation at `playbook.yml:6`. Keep the raw output and all attempts. |
+| `resource-class-test` | `python-resource-class-test` | Explicit `medium` class, scenario installation before lint, external role installed by lint, exit 0. |
+| `custom-image-test` | — | A separate pinned image passes the same playbook dependency checks and lint. |
+| — | `python-molecule-test` | Only the scenario dependency is installed, exit 0. |
+| — | `python-install-first-test`, `python-reinstall-test`, `python-pip-settings-test` | Check installation before checkout, reuse and ignored pip settings respectively. The plain fixture exits 0. |
 
-## Negative observer and self-tests
+The four jobs without `execute` are `python-executor-test`,
+`python-failure-test`, `python-explicit-image-test` and `default-install-test`.
+See [Python and install checks](#python-and-install-checks) for the
+individual checks and failure cases.
+
+The resource-class and custom-image regressions use
+[the playbook fixture](fixtures/playbook/). Its `.ansible-lint` sets
+`project_dir: .` to keep the project and cache rooted in the copied
+fixture outside the repository. The `mixed` standard job omits that file
+and uses a clean Git root. Both aliases pin epel to
+`747af654d2a2e05c1cfabce9c0b79b2a1eae3650`. Check the installed revisions
+and actual Git archives. The scenario role `fixture_molecule_epel`
+must appear in `~/.ansible/roles` before lint. The external role
+`fixture_playbook_epel` must appear in the project's `.ansible/roles`
+during lint. A collection listing is a read-only query.
+
+### Release gate and consumer checks
+
+1. Check the setup review in `naming-review/release-review.json`. RC010
+   must pass on branches and tags. RC011 must be skipped on a normal branch
+   and pass on the production tag. Both examples must reference exactly
+   `orbss/ansible-lint@3.0.0`.
+2. Inspect `release-gate/release-gate.json`. The candidate must descend
+   from the adoption commit
+   `c2f8624f7d93be8715f62e666bd068892af2de6c` (#5620, journal 11700).
+   Check the contract, Registry source, identity record and expected
+   differences against the adopted bytes and SHA-256 values. Preserve
+   the commit through integration and repeat the checks on `main`.
+3. Review `tag-checks.json`. The gate compiles the actual setup and
+   injected continuation for `v3.0.0` without publishing. Verify the
+   dependencies, tag filters, argument-free execute steps and absence of
+   the old environment variables. Each missing, failed, unrun, skipped
+   or filtered prerequisite must prevent publication.
+4. For the independent epel checks, use `short-name/epel-5587.zip` from
+   **this pipeline's omitted-pack job**. The ZIP must embed the ordinary
+   injection member exactly once. The job runs `.circleci/short-name/bundle.py`
+   with `--target-release 3.0.0`. Check the shared observer and probe hashes
+   in the gate's `epel-source.json` against the #5622 handoff. Repeat the
+   content and observation checks if either changes. Follow the
+   [six consumer runs](../.circleci/short-name/README.md) on the same
+   consumer revision. Verify the four name controls separately from the
+   two consumer installation checks. ZIP creation alone proves no consumer
+   outcome. A separate Molecule run is outside the release conditions.
+5. For #5630, verify the complete final `main` candidate, including the
+   migration documentation, with matching Orb and consumer evidence.
+   Obtain explicit human approval for that SHA before tagging. If it
+   changes, rerun the checks and obtain fresh approval.
+6. On the production tag, `orb-tools/publish` checks the publication
+   comparison, compiler confirmation and gate receipt against the actual
+   tag, commit, pipeline, workflow and pack before publication. After
+   release, compare the Registry source encoded as UTF-8 with both tag
+   jobs' YAML files byte for byte. Record the three sizes and SHA-256
+   values, tag, commit, pipeline and job URLs.
+
+## Negative regression observer and self-tests
 
 `negative-test.py prepare` resolves the real executable before adding its wrapper
 to PATH through `BASH_ENV`. Every job gets a new evidence directory/run identifier.
-The real executable inherits the caller's environment; the observer adds no
+The real executable inherits the caller's environment. The observer adds no
 linter options or output-format/lint environment overrides. Version requests are
-forwarded with their status; unexpected arguments fail. The no-argument call
+forwarded with their status. Unexpected arguments fail. The no-argument call
 records raw stdout/stderr/status. Only the exact expected exit and complete
 output in `negative-expected.json` produce wrapper exit 0.
 
@@ -197,23 +249,23 @@ rule, message, file, line and task. The stderr lines are the fatal-count notice,
 ignore-documentation hint, summary heading, one rule-count row and exact final
 failure/file/profile summary. The exact two-line Python 3.14.10 HTTP-304 cleanup warning observed in CI #454
 is separately classified when present once. ansible-lint's schema updater treats
-HTTP 304 as unchanged; Python warns while closing that response during garbage
+HTTP 304 as unchanged. Python warns while closing that response during garbage
 collection. The original output is retained and `verification.json` records the
 notice ID, count and text.
 
 CI [#492](https://circleci.com/gh/circleci-orbs-mamono210/ansible-lint/492), on
 `85d8f99fa76ad792b99b909736a37c717c9766a3`, retained the same fixture, real exit 2
-and one expected finding, but also emitted two additional stderr lines:
+and one expected finding. It also emitted two additional stderr lines.
 
 - `<unknown>:1: SyntaxWarning: invalid decimal literal`. Only that exact line
   is classified, at most once, alongside the complete expected lint result.
-  Its internal emitting call site has not been established; a local run using
+  Its internal emitting call site is unknown. A local run using
   extracted image Python/packages did not reproduce it. This narrow observation
   does not establish that SyntaxWarning generally is harmless.
 - The ansible-lint new-release announcement. The observer accepts only the known
   complete format, from the measured `26.10.1` to a newer numeric stable version,
   with the exact `pip3 install --user --upgrade ansible-lint` instruction.
-  This records a notice; it never executes that instruction or changes the image.
+  The observer records the notice and leaves the image unchanged.
   A pinned binary can query the latest-release service, so notification text can
   change while the image digest remains fixed.
 
@@ -234,30 +286,204 @@ The negative job first runs `.circleci/test-negative-test.py` against these same
 implementation files in child processes, substituting only a controlled linter
 stub. It verifies unexpected success, other exit codes, incorrect/mixed/unknown
 output, missing records and additional calls, plus a passing control and version
-status propagation. Stub results are not real-linter evidence.
+status propagation. Only the subsequent real-linter run supplies lint evidence.
 
 The real negative run's final CircleCI step succeeds because the observer accepts
-the expected failure. It does **not** observe a failed CircleCI step. Product exit
-propagation is checked separately in the packed output below.
+the expected failure. This measures the linter's exit code. Both pack jobs
+check product exit propagation separately.
 
-## Actual packed output and publish gates
+## Python and install checks
 
-Both setup and continuation `orb-tools/pack` jobs run
-`.circleci/verify-packed-orb.sh` in `post-steps`. With orb-tools 12.5.0 the persisted
-output is `dist/orb_source.tar.gz`; the original `dist/orb.yml` has been archived
-and removed. The check reads `./orb.yml` from that exact archive without changing
-it. It does not repack source or reuse another workflow's workspace.
+These checks retain the executor and install coverage from #5536, #5537
+and #5539. The eight Python execute regressions use the public installation
+step. The four checks without execute cover these additional conditions.
 
-The final execute step must contain only `run`; its attributes may only be
-`command` and optional string `name`. Command must be exactly `ansible-lint`.
-Pipelines, status masking, background/environment/when/shell/other attributes are
-rejected. The check records source commit/tree, archive/packed-file SHA-256,
-purpose and job URL. Setup continue requires the successful setup pack. Production
-publish requires its own successful pack, the integration jobs and the
-[v2.0.0 release checks](#v200-release-checks-5557). All prerequisites accept
-tags. Production publish accepts only semantic version tags and excludes all branches.
+| Job | Expected result |
+| --- | --- |
+| `python-executor-test` | The verified image starts with the prerequisites for installation (P0 to P11). |
+| `python-failure-test` | The production script fails as expected in seven controlled environments. |
+| `python-explicit-image-test` | The image parameter reaches the job. The script rejects an unverified interpreter. |
+| `default-install-test` | The script rejects the default executor and preserves its existing tools. |
 
-## v2.1.0 pack comparison (#5588)
+### Checks T0 to T18
+
+`.circleci/check-python-install.py` runs in three phases called `before`,
+`after-install` and `after-execute`. It runs with the
+verified interpreter by its absolute path and `-I`. The case names the
+fixture and what `execute` must call (`CASES` in that file).
+
+| Check | Step | Requirement |
+| --- | --- | --- |
+| T0 | before | The checkout is this pipeline's revision |
+| T1 | before | The fixed information in `src/scripts/install.sh` equals `python-install-lock.json` and names the verified interpreter |
+| T2 | before | A clean job has no managed environment, no `ansible*` command on PATH, no publishing token and an empty working directory |
+| T15 | before | The container has the memory limit of the configured resource class |
+| T3 | after-install | The state record is complete and names this Orb, the fixed set, and the interpreter |
+| T4 | after-install | The managed environment is outside the working directory and the checkout |
+| T5 | after-install | The installed distributions equal the fixed set plus the recorded bootstrap distributions |
+| T6 | after-install | Every exposed command resolves to the command directory of the managed environment, which holds nothing else |
+| T7 | after-install | The four direct commands run from the managed environment and report the recorded versions |
+| T8 | after-install or after-execute | A traced lint starts only recorded run-time CLIs, and each resolves inside the managed environment |
+| T9 | after-install | `python`, `python3`, `pip`, and `pip3` resolve as before `install` |
+| T10 | after-install | `install` changed only PATH for later steps via one export line in `BASH_ENV` |
+| T11 | after-install | The working directory, its `.python-version`, and the pyenv version file are unchanged |
+| T16 | after-install | In the home directory `install` added only the managed environment and changed nothing else |
+| T12 | after-execute | The real `execute` made exactly the expected calls in order, each through the managed environment |
+| T13 | after-execute | The final lint processed the real files with no violation, or failed with exactly the expected violation (case `negative`) |
+| T14 | after-execute | The fixture, the state record, and the installed distributions are unchanged |
+| T17 | after-execute | Exactly the expected roles are installed at the pinned revisions, from the expected repositories and commits |
+| T18 | after-execute | For `negative`, the expected result matches the default executor's expected result |
+
+- T8 runs after `install` where the lint must pass without dependencies
+  (`normal`, `plain`). In the other cases it runs after `execute`, because the
+  roles must exist first, and in the case `negative` it must end with 2.
+- T15 compares the memory limit that the container shows
+  (`/sys/fs/cgroup`). The CPU quota is recorded and not compared, because
+  CircleCI can grant more than the cores of the class.
+- T16 compares entry types, file sizes and modification times below
+  the home directory before and after `install`. In
+  `python-install-first-test` nothing of this repository exists before
+  `install`, and the checkout that follows adds `~/.ssh`. Two inline steps
+  therefore list the home directory with `find`, directly before and directly
+  after `install`, and T16 compares these two lists.
+- T17 reads `meta/.galaxy_install_info` and the Git archive record of
+  `record-evidence.py`, as `integration-test.py` does on the default executor.
+  In the cases `plain` and `negative` it requires that no role was installed
+  and no archive was fetched. In `normal`, T17 is absent because T12 already
+  requires that `execute` made no dependency call.
+- The `plain`, `negative` and `molecule` regressions use an isolated
+  `ANSIBLE_ROLES_PATH`. The `normal` and `resource-class` cases leave it
+  unset. In the latter, T17 verifies separate observations of the two roles
+  before and after lint.
+
+### Executor checks P0 to P11
+
+`python-executor-test` checks the revision and pinned image reference (P0,
+P1), platform, Bash and Git (P2–P4), interpreter path, version, pip and
+virtual environment (P5–P8). It checks the initial absence of Ansible tools
+on PATH, home directory access and interpreter selection in the presence
+of a project `.python-version` file (P9–P11). Match the configured digest
+against the actual job's Spin up environment log.
+
+### Failure cases and what the test replaces
+
+CircleCI stops at a failed step. To inspect failures, the test runs the
+candidate's production install script through
+`.circleci/check-install-script.py` using the same shell as the public
+step. Both pack jobs verify that the packed command matches this file.
+
+```text
+/bin/bash -eo pipefail /tmp/ansible-lint-orb-source/src/scripts/install.sh
+```
+
+Each failure must return 1, print one failure line of the expected
+category and state that no command was published. Check that `BASH_ENV`
+and command resolution are unchanged and no success message appeared.
+Tests expecting a successful installation use the public step.
+
+| Scenario (job) | Contract | Set up by the test | Expected category |
+| --- | --- | --- | --- |
+| `existing-command` (failure) | E6, F3 | A directory with an executable named `ansible-lint` first on PATH of the script's process | `existing-command` with the tool left untouched |
+| `not-writable` (failure) | F5 | Mode 0555 on the home directory during the run | `permission` |
+| `location` (failure) | F14 | The home directory as current directory | `location` |
+| `no-bash-env` (failure) | F15 | `BASH_ENV` removed from the script's process | `publish` |
+| `no-venv` (failure) | F4 | The `ensurepip` module of the verified interpreter hidden during the run | `virtual-environment` |
+| `index-unreachable` (failure) | F9 | Standard proxy variables point to `127.0.0.1:9` with no pip setting | `download-or-install` with a directory lacking a state record |
+| `foreign` (failure) | F6 (S3) | Reuse the directory left by the scenario before | `foreign-environment` with the directory preserved |
+| `changed-distribution` (reinstall) | F7, F11 (S2) | The version in the metadata of one installed distribution | `inconsistent-environment` with the altered state preserved |
+| `missing-cli` (reinstall) | F7 (S2) | `ansible-config` moved out of the command directory | `inconsistent-environment` with the altered state preserved |
+| `unverified-image` (explicit image) | E5, F2 | The image lacks the interpreter at the verified path | `interpreter` |
+| `default-executor` (default) | E7 | Use the default image | `interpreter` or `existing-command` with the same tool versions afterwards |
+
+For successful installs, `reinstalled` compares the environment after
+the second **public** `install` with the first (F8). `consistent` runs the
+script once more to read its output. `pip-settings` reads the output for the
+names of the ignored settings and requires that no test value appears (F12).
+
+The script checks the interpreter before it looks for existing commands. On
+the existing default image the interpreter path is missing, so the expected
+category of `default-executor` is `interpreter`. The evidence records the
+category (`rejected_by`). F3 itself is measured by `existing-command`.
+
+`no-venv` moves the module directory aside and puts it back. A directory of
+an image layer cannot be renamed on the overlay file system of a container,
+so the test copies it with modification times preserved and removes the
+original temporarily. The evidence names the method. If the module cannot be hidden, the scenario
+fails. F4 is never reported as measured without a run.
+
+### Measured and structural
+
+| Kind | Items |
+| --- | --- |
+| Measured through the public step | F8 (second install), F12, F13, E2, E3, non-default resource class |
+| Measured through the production script | E5/F2 (missing path), E6/F3, E7, F4, F5, F6, F7, F9, F11, and in addition F14, F15 |
+| Structural only | F1 (platform), F2 for an interpreter of another version at the same path, F10 (dependency resolution, withdrawn release, other network failures). F9 is the one representative measurement of an unreachable index |
+
+### Executor settings and images
+
+- T15 checks memory limits for the default class and `medium`.
+  Match the class and image reference with CircleCI's job details.
+- `python-explicit-image-test` passes `image: cimg/python:3.13.18` and
+  checks that the verified interpreter path is absent. This image is
+  outside the verified set in `python-image-lock.json`.
+- Both pack jobs require `python-direct-docker-test` to name exactly the
+  reference in `python-image-lock.json`.
+
+### Comparing the two paths
+
+Python lives under `/usr/local` in the GHCR image and under
+`/home/circleci/.pyenv/versions/3.14.10` on the Python executor.
+The release notice can include `pip install --upgrade ansible-lint`
+in a virtual environment or `pip3 install --user --upgrade ansible-lint`
+on the default path. Each observer checks its own expected notice.
+
+`python-install-test` includes the probe file, so lint processes one
+of two files encountered. The job leaves `ANSIBLE_ROLES_PATH` unset.
+Without a project marker, ansible-lint 26.10.1 uses `/` as the project
+directory. It can warn about `/.ansible` when the user cannot write there.
+The standard input jobs each supply a Git project root.
+
+### Evidence
+
+| Artifact | Jobs | Content |
+| --- | --- | --- |
+| `python-executor-evidence` | `python-executor-test` | P0 to P11 |
+| `python-install-evidence` | The eight execute regressions using `check-python-install.py` | `python-install.json` with case, commit, job URL and observations, plus the three phase files |
+| `install-script-evidence` | Reinstall, pip settings, failure, explicit image, default | One file per scenario with setup, exit code, output, failure line and checks |
+| `packed-orb-structure` | Both pack jobs | `install-<purpose>.json` with packed command, fixed set, default Python image and direct Docker job reference |
+
+## Images and comparison scope
+
+The default image/version record remains `image-lock.json`. Its recorded
+comparison image and selected image have the same manifest digest and
+`linux/amd64` platform. `image-comparison.json` records why an additional
+image-difference comparison is omitted, using the public 0.0.3 source comparison
+from #5500 / journal 11078. Setup checks these identities remain consistent.
+Current tests use the pinned references. The 0.0.3 comparison is historical.
+
+`tests/custom-image-lock.json` identifies the separate image used for
+`custom-image-test` with Python 3.14.3, Ansible package 13.4.0, ansible-core
+2.20.3 and ansible-lint 26.1.1 on linux/amd64. The job checks the recorded
+versions inside the container. Match the configured reference to the
+job's Spin up environment log to verify the image that ran.
+
+Each default execute regression job stores `image-and-repository-evidence`
+and `integration-evidence`. The negative job also stores `negative-evidence`
+and its self-test log. Record the candidate commit, job URLs and results,
+actual image references and platforms, fixture hashes, installed revisions
+and both pack checks.
+
+## Earlier release checks
+
+The remaining sections describe the named releases only. Use the matching
+tag's checkout when reproducing an earlier run. Its job names, arguments,
+report schemas, versions and publication rules apply only to that checkout.
+For the 2.1.0 flag matrix, runtime jobs and four-run consumer decision, see
+[the 2.1.0 test guide](https://github.com/circleci-orbs-mamono210/ansible-lint/blob/111101f9cf9b8df0dc9c4e556a68abac115d4839/tests/README.md).
+The 3.0.0 continuation removes the six positive flag jobs and the
+branch-specific pack producer. The 2.1.0 decision cannot authorize 3.0.0.
+
+## Historical v2.1.0 pack comparison (#5588)
 
 Each ordinary `orb-tools/pack` job runs the 2.1.0 self-test, then compares
 its own `dist/orb_source.tar.gz` member `./orb.yml` with the 2.0.0 Registry
@@ -279,7 +505,7 @@ To run the isolated cases locally with Bash, jq and Mike Farah's yq v4:
 bash .circleci/test-compare-baseline.sh local /tmp/ansible-lint-pack-evidence 2.1.0
 ```
 
-## v2.0.0 pack jobs and continuation (#5554)
+## Historical v2.0.0 pack jobs and continuation (#5554)
 
 Both pack jobs run the following post-steps in order on their own
 `dist/orb_source.tar.gz`. The candidate is the full `CIRCLE_SHA1` checked out
@@ -562,7 +788,7 @@ context, or token is added.
 The final release candidate repeats the comparison (#5541). Results from
 another commit are not reused.
 
-## v2.0.0 public API comparison (#5553)
+## Historical v2.0.0 public API comparison (#5553)
 
 The input to the comparison is the `./orb.yml` member of an Orb source archive.
 The 1.1.0 identity record selects the policy adopted in #5552, journal 11411.
@@ -647,324 +873,3 @@ the expected YAML node and `candidate` describes the observed node.
 `expected_differences` identifies the list by path, SHA-256 and entry count.
 `policy_sha256` identifies the copy of `.circleci/baseline-policy.jq` used.
 A positive result has category `adopted-differences`.
-
-## Required checks of the new path (#5539)
-
-The new path is the `python` executor, then `ansible-lint/install`, then
-`ansible-lint/execute`. #5536 and #5537 each left one minimal job on `main`.
-#5539 keeps both jobs with their conditions and adds twelve jobs.
-
-- All fourteen jobs use this commit's packed Orb through inline injection.
-- None needs a publishing context or token, and no dev publish is added.
-- Production publish requires all fourteen, next to the six jobs of the
-  existing path and the pack checks. The filters are the existing ones.
-- The six jobs of the existing path, their fixtures, expected values, and
-  accepted notices are unchanged. None of them calls `install`.
-- These repository tests use the public parameters of `execute`.
-
-### Jobs
-
-Every job checks the repository out to `/tmp/ansible-lint-orb-source` and
-copies only its fixture into the empty working directory
-`/tmp/ansible-lint-case`, as the jobs of the existing path do.
-
-| Job | Environment | Input and parameters | What the job shows |
-| --- | --- | --- | --- |
-| `python-executor-test` | `python`, defaults | None | Minimal job of #5536: the default image pulls and starts and has the prerequisites of `install` (P0 to P11) |
-| `python-install-test` | `python`, defaults | `tests/fixtures/normal` plus a `.python-version` probe; both flags false; no requirements file | Minimal job of #5537 (T0 to T14), now also T15 and T16. No dependency is installed |
-| `python-role-test` | `python`, defaults | `test_resources/`; `molecule_role_test: true` | This repository at `CIRCLE_SHA1` and then the Molecule requirements are installed; lint passes |
-| `python-playbook-test` | `python`, defaults | `tests/fixtures/playbook/`; `molecule_playbook_test: true` | Both requirements files are installed, in order; lint passes |
-| `python-molecule-test` | `python`, defaults | `test_resources/`; both flags false | Only the Molecule requirements are installed; lint passes |
-| `python-negative-test` | `python`, defaults | `tests/fixtures/negative`; both flags false | The real lint ends with 2 and reports exactly the expected violation |
-| `python-resource-class-test` | `python`, `resource_class: medium` | Playbook fixture and flag | The container has the memory limit of `medium`; the path works there |
-| `python-direct-docker-test` | A `docker` job that names the verified digest itself, `small` | As `python-install-test` | The path works without the `python` executor (contract 7.3, E3) |
-| `python-install-first-test` | `python`, defaults | `tests/fixtures/normal`; `install` runs before the checkout | Contract E2: the order install, checkout, execute works |
-| `python-reinstall-test` | `python`, defaults | `tests/fixtures/normal`; `install` three times | Second install reuses the environment (F8); a changed distribution and a missing CLI are rejected and not repaired (F7, F11) |
-| `python-pip-settings-test` | `python`, defaults; conflicting `PIP_*` variables and pip configuration files | `tests/fixtures/normal` | The settings have no effect; `install` prints their names and no value (F12) |
-| `python-failure-test` | `python`, defaults | None | `install` fails as required in seven conditions (table below) |
-| `python-explicit-image-test` | `python` with `image: cimg/python:3.13.18` | None | The `image` parameter reaches the job; without the verified interpreter `install` fails (E5, F2) |
-| `default-install-test` | Existing `default` executor | None | `install` is rejected there, and the existing tools stay as they were (E7) |
-
-`tests/fixtures/normal` without the probe file is the case `plain` of the
-checker. It is the input of `normal-test` on the existing path.
-
-### Checks T0 to T18
-
-`.circleci/check-python-install.py` runs in separate run steps around the
-public steps: `before`, `after-install`, and `after-execute`. It runs with the
-verified interpreter by its absolute path and `-I`. The case names the
-fixture and what `execute` must call (`CASES` in that file).
-
-| Check | Step | Requirement |
-| --- | --- | --- |
-| T0 | before | The checkout is this pipeline's revision |
-| T1 | before | The fixed information in `src/scripts/install.sh` equals `python-install-lock.json` and names the verified interpreter |
-| T2 | before | Clean job: no managed environment, no `ansible*` command on PATH, no publishing token, empty working directory |
-| T15 | before | The container has the memory limit of the configured resource class |
-| T3 | after-install | The state record is complete and names this Orb, the fixed set, and the interpreter |
-| T4 | after-install | The managed environment is outside the working directory and the checkout |
-| T5 | after-install | The installed distributions equal the fixed set plus the recorded bootstrap distributions |
-| T6 | after-install | Every exposed command resolves to the command directory of the managed environment, which holds nothing else |
-| T7 | after-install | The four direct commands run from the managed environment and report the recorded versions |
-| T8 | after-install or after-execute | A traced lint starts only recorded run-time CLIs, and each resolves inside the managed environment |
-| T9 | after-install | `python`, `python3`, `pip`, and `pip3` resolve as before `install` |
-| T10 | after-install | `install` changed only PATH for later steps: one export line in `BASH_ENV` |
-| T11 | after-install | The working directory, its `.python-version`, and the pyenv version file are unchanged |
-| T16 | after-install | In the home directory `install` added only the managed environment and changed nothing else |
-| T12 | after-execute | The real `execute` made exactly the expected calls in order, each through the managed environment |
-| T13 | after-execute | The final lint processed the real files with no violation, or failed with exactly the expected violation (case `negative`) |
-| T14 | after-execute | The fixture, the state record, and the installed distributions are unchanged |
-| T17 | after-execute | Exactly the expected roles are installed at the pinned revisions, from the expected repositories and commits |
-| T18 | after-execute | Case `negative` only: the expected result equals the one of the existing path |
-
-Notes:
-
-- T8 runs after `install` where the lint must pass without dependencies
-  (`normal`, `plain`). In the other cases it runs after `execute`, because the
-  roles must exist first, and in the case `negative` it must end with 2.
-- T15 compares the memory limit that the container shows
-  (`/sys/fs/cgroup`). The CPU quota is recorded and not compared, because
-  CircleCI can grant more than the cores of the class.
-- T16 compares every entry below the home directory before and after
-  `install`: kind, and size and modification time of files. In
-  `python-install-first-test` nothing of this repository exists before
-  `install`, and the checkout that follows adds `~/.ssh`. Two inline steps
-  therefore list the home directory with `find`, directly before and directly
-  after `install`, and T16 compares these two lists.
-- T17 reads `meta/.galaxy_install_info` and the Git archive record of
-  `record-evidence.py`, as `integration-test.py` does on the existing path.
-  In the cases `plain` and `negative` it requires that no role was installed
-  and no archive was fetched. The case `normal` has no T17; there T12 already
-  requires that `execute` made no dependency call.
-- From the case `plain` on, the checker sets `ANSIBLE_ROLES_PATH` after
-  `install`, as the jobs of the existing path do. The case `normal` stays as
-  #5537 measured it and sets no such variable.
-
-### From the minimal jobs to the required checks
-
-This table maps every condition of #5536 C4 and #5537 C7 to what carries it
-now. Neither minimal job was removed or merged, and no condition was changed.
-
-| Condition | Carried by | Input | Expected result |
-| --- | --- | --- | --- |
-| #5536 C4, P0: checkout is the candidate commit | `python-executor-test` (unchanged); T0 in the ten jobs with T checks; `revision` in the three other jobs | — | `HEAD` equals `CIRCLE_SHA1` |
-| P1: the executor pins the recorded digest | `python-executor-test`; both pack jobs (`verify-packed-install.sh`) | `python-image-lock.json` | Source and packed default image equal the record; the direct Docker job names the same reference |
-| P2: platform | `python-executor-test` | — | linux/amd64 |
-| P3, P4: Bash and Git | `python-executor-test`; every new-path job uses both | — | Both are on PATH and run |
-| P5, P6: interpreter path and version | `python-executor-test`; T1, T3, T5 in ten jobs | — | Python 3.14.10 at the recorded path |
-| P7, P8: pip and virtual environment | `python-executor-test`; every successful `install` | — | A virtual environment with pip is created |
-| P9: no `ansible*` command on PATH | `python-executor-test`; T2; `clean-start` | — | None |
-| P10: home writable without sudo | `python-executor-test`; T4 and T16 | — | `install` writes only `~/.orbss-ansible-lint` |
-| P11: `.python-version` does not change the interpreter | `python-executor-test`; `python-install-test` and `python-direct-docker-test` (probe file; T5, T9, T11) | Probe file | The verified interpreter is used |
-| #5536 C4: publish requires the job; filters; no context or token | `.circleci/test-deploy.yml`: `requires` of `orb-tools/publish`, `filters: *filters` | — | Unchanged for this job; the twelve new jobs are connected the same way |
-| #5537 C7, T0 to T14 | `python-install-test`, same case and conditions | `tests/fixtures/normal` plus probe | All pass; 1 file processed of 2 encountered |
-| T0 to T14 with other inputs | `python-role-test`, `python-playbook-test`, `python-molecule-test`, `python-negative-test`, `python-resource-class-test`, `python-direct-docker-test`, `python-install-first-test`, `python-reinstall-test`, `python-pip-settings-test` | Table "Jobs" | All pass with the expectations of the case |
-| #5537 C7: clean job | T2 in ten jobs; `clean-start`; `image` checks | — | No environment, no `ansible*` command, no token |
-| #5537 C7: separate run steps, real `execute` | Same step layout in every job that runs `execute` | — | T6, T7, T12 |
-| #5537 C7: real Ansible file, no violation | T13 in nine jobs; exact violation in `python-negative-test` | Table "Jobs" | T13 |
-| #5537 C7: publish requires the job; filters; no context or token | As for #5536 C4 | — | As above |
-
-Differences from the minimal job of #5537 that add conditions: T15 and T16
-also run in `python-install-test`. Nothing was taken away.
-
-### Failure cases and what the test replaces
-
-CircleCI ends a job at the first failed step. A failing `ansible-lint/install`
-therefore cannot be followed by a step that inspects the result. For the
-conditions in which `install` must fail, and where its output has to be read,
-`.circleci/check-install-script.py` starts the production script itself:
-
-```text
-/bin/bash -eo pipefail /tmp/ansible-lint-orb-source/src/scripts/install.sh
-```
-
-- This is the script of the candidate commit, unchanged, in the shell that
-  CircleCI uses for a run step. Both pack jobs show that the packed command
-  equals this file (`verify-packed-install.sh`).
-- It is **not** the public step. A passing scenario is no evidence that
-  CircleCI ran a failing step. Wherever `install` is expected to succeed, the
-  jobs use the public step.
-- Each scenario changes only what the table names. pip, its command line, and
-  the index URL are those of production in every scenario.
-
-Every failing scenario requires: exit 1; one failure line with the expected
-category; the line that no command was published; `BASH_ENV` unchanged; the
-exposed commands resolve as before; no success message.
-
-| Scenario (job) | Contract | Set up by the test | Expected category |
-| --- | --- | --- | --- |
-| `existing-command` (failure) | E6, F3 | A directory with an executable named `ansible-lint` first on PATH of the script's process | `existing-command`; the tool is neither started nor changed |
-| `not-writable` (failure) | F5 | Mode 0555 on the home directory during the run | `permission` |
-| `location` (failure) | F14 | The home directory as current directory | `location` |
-| `no-bash-env` (failure) | F15 | `BASH_ENV` removed from the script's process | `publish` |
-| `no-venv` (failure) | F4 | The `ensurepip` module of the verified interpreter hidden during the run | `virtual-environment` |
-| `index-unreachable` (failure) | F9 | Standard proxy variables point to `127.0.0.1:9`; no pip setting | `download-or-install`; a directory without state record is left |
-| `foreign` (failure) | F6 (S3) | Nothing: the directory left by the scenario before | `foreign-environment`; nothing changed or deleted |
-| `changed-distribution` (reinstall) | F7, F11 (S2) | The version in the metadata of one installed distribution | `inconsistent-environment`; nothing repaired |
-| `missing-cli` (reinstall) | F7 (S2) | `ansible-config` moved out of the command directory | `inconsistent-environment`; nothing repaired |
-| `unverified-image` (explicit image) | E5, F2 | Nothing: the image has no interpreter at the verified path | `interpreter` |
-| `default-executor` (default) | E7 | Nothing: the existing default image | `interpreter` or `existing-command`; the four tools print the same versions afterwards |
-
-Scenarios that expect success: `reinstalled` compares the environment after
-the second **public** `install` with the first (F8). `consistent` runs the
-script once more to read its output. `pip-settings` reads the output for the
-names of the ignored settings and requires that no test value appears (F12).
-
-The script checks the interpreter before it looks for existing commands. On
-the existing default image the interpreter path is missing, so the expected
-category of `default-executor` is `interpreter`. The evidence records the
-category (`rejected_by`). F3 itself is measured by `existing-command`.
-
-`no-venv` moves the module directory aside and puts it back. A directory of
-an image layer cannot be renamed on the overlay file system of a container,
-so it is copied with its modification times and the original is removed; the
-evidence names the method. If the module cannot be hidden, the scenario
-fails. F4 is never reported as measured without a run.
-
-### Measured and structural
-
-| Kind | Items |
-| --- | --- |
-| Measured through the public step | F8 (second install), F12, F13, E2, E3, non-default resource class |
-| Measured through the production script | E5/F2 (missing path), E6/F3, E7, F4, F5, F6, F7, F9, F11, and in addition F14, F15 |
-| Structural only | F1 (platform); F2 for an interpreter of another version at the same path; F10 (dependency resolution, withdrawn release, other network failures). F9 is the one representative measurement of an unreachable index |
-
-### Executor settings and images
-
-- Default and `medium`: T15 in the default jobs and in
-  `python-resource-class-test`. CircleCI's record of each job names the class
-  as well.
-- Explicit image: `python-explicit-image-test` passes
-  `image: cimg/python:3.13.18`. The check requires that the verified
-  interpreter path is absent, which the default image cannot satisfy. Match
-  the reference to the job's "Spin up environment" log.
-- That image is **not** a verified image. It is named by a tag, shows only
-  that the parameter is applied and that `install` refuses the image, and is
-  not added to `python-image-lock.json`. The verified list still holds one
-  image.
-- Direct Docker job: both pack jobs require that
-  `python-direct-docker-test` names exactly the reference of
-  `python-image-lock.json`.
-
-### Comparison with the existing path
-
-Both paths use the same fixtures, flags, and pinned role revision
-(`747af654d2a2e05c1cfabce9c0b79b2a1eae3650`).
-
-| Existing path | New path | Compared |
-| --- | --- | --- |
-| `normal-test` | `python-install-first-test`, `python-reinstall-test`, `python-pip-settings-test` (case `plain`) | Exit code, lint summary, no dependency call |
-| `role-test` | `python-role-test` | Calls and their order, installed revisions, lint summary |
-| `playbook-test` | `python-playbook-test` | As above |
-| `negative-test` | `python-negative-test` | Exit code, violation, every output line (T18 enforces equal expectations) |
-| `resource-class-test` | `python-resource-class-test` | As `playbook-test` |
-| `custom-image-test` | None | The new path has one verified image |
-| `omitted-default-scenario` | `omitted-python-scenario` | Bare execute on the identical #5586 fixture; `python-molecule-test` additionally exercises explicit false values |
-
-Known differences, which are not lint results:
-
-- Location of Python: `/usr/local` in the GHCR image,
-  `/home/circleci/.pyenv/versions/3.14.10` on the new path. A notice that
-  names a file of the Python installation differs in this prefix only.
-- Release notice of ansible-lint: `pip install --upgrade ansible-lint` in a
-  virtual environment, `pip3 install --user --upgrade ansible-lint` on the
-  existing path (`tests/python-negative-expected.json`).
-- `python-install-test` has the probe file, so lint reports 1 file processed
-  of 2 encountered, and it sets no `ANSIBLE_ROLES_PATH`. Without that variable
-  and without a project marker, ansible-lint 26.10.1 uses `/` as project
-  directory and prints warnings about `/.ansible` for a user that cannot
-  write there. With the variable it uses the cache in the home directory, as
-  in the other jobs and on the existing path.
-
-The installed versions and the lint summaries of both paths are taken from
-the evidence of one pipeline and recorded in #5539. No job compares two jobs.
-
-### Planned usage and these jobs
-
-The planned usage of `110_ロードマップ` version 1 and contract 6.4 is
-`executor: ansible-lint/python` with the steps `checkout`,
-`ansible-lint/install`, `ansible-lint/execute`.
-
-- `python-install-test` runs these steps in this order, without parameters.
-- `python-role-test` and `python-playbook-test` pass the flags to `execute`.
-- `python-direct-docker-test` is the same job with the image written in the
-  job.
-
-Two differences from a consumer job: the checkout goes to another directory
-and a fixture is copied in, because the root of this repository is not a lint
-input; and check steps stand between the public steps. The check steps add
-observers for `execute` only after `install`.
-
-### Evidence
-
-| Artifact | Jobs | Content |
-| --- | --- | --- |
-| `python-executor-evidence` | `python-executor-test` | P0 to P11 |
-| `python-install-evidence` | Jobs using `check-python-install.py`, including `python-both-flags-test` | `python-install.json`: case, commit, job URL, every check with its observation; the three phase files |
-| `install-script-evidence` | Reinstall, pip settings, failure, explicit image, default | One file for each scenario: what the test set up, exit code, output, failure line, checks |
-| `packed-orb-structure` | Both pack jobs | `install-<purpose>.json`: packed command, fixed set, default image of `python`, and the reference of the direct Docker job |
-
-The final release candidate repeats all of these jobs (#5541). Results of
-another commit are not reused.
-
-## Images and comparison scope
-
-The default image/version record remains `image-lock.json`. Its recorded
-comparison image and selected image have the same manifest digest and
-`linux/amd64` platform. `image-comparison.json` records why an additional
-image-difference comparison is omitted, using the public 0.0.3 source comparison
-from #5500 / journal 11078. Setup checks these identities remain consistent.
-This does not reconstruct historical 0.0.3 runtime images, re-resolve `latest`,
-or omit the six regressions/public API source comparison.
-
-`custom-image-lock.json` identifies a different verified image for the explicit
-image-parameter test: Python 3.14.3, Ansible package 13.4.0, ansible-core 2.20.3,
-ansible-lint 26.1.1 on linux/amd64. Its exact digest is set in the CI job.
-The version record initially comes from verified extracted image userspace;
-the job validates it inside the actual container and records the output. Match
-its configured reference to the same job's Spin up environment log before
-claiming container identity; configuration alone is not that evidence.
-
-## Evidence and handoff
-
-Each integration job stores `image-and-repository-evidence` and
-`integration-evidence`; the negative job also stores `negative-evidence` and its
-self-test log. Both pack jobs store `packed-orb-structure`. Record the candidate
-commit, job URLs/results, actual image references/platforms, fixture hashes,
-installed revisions and both pack checks after the candidate is pushed.
-
-#5502 uses the image comparison scope, local-input migration and test results in
-README/CHANGELOG. #5503 verifies the same commit and all gates in the release
-candidate/tag pipelines. Documentation of this test design is not a completed
-CircleCI run, a Redmine handoff registration or production publication.
-
-## v2.1.0 release candidate verification (#5592)
-
-Run the Orb pipeline on the complete candidate, including README, both usage
-examples and CHANGELOG. In the continuation, the release-gate job checks
-the two workflows and their source artifacts. Its release-gate artifact contains
-the full SHA, adoption and document hashes, compiled setup and continuation for
-v2.1.0, tag filters, job dependencies, step names and individual failure cases.
-The branch review records RC010 and the exact references in both examples.
-On a production tag, the JUnit report must also show an executed, passing RC011.
-The publish pre-step reads the receipt from its own workflow and checks the
-actual tag, revision, pipeline and publication archive before invoking publish.
-
-For the independent consumer check, download short-name/epel-5587.zip from
-the **omitted-pack job of that same Orb pipeline**. Extract it in the root of
-the epel repository on branch 5587, commit the changes and push. Wait for all
-four short-name jobs. From the candidate Orb checkout, run the command below
-with the two full Git SHAs and the two CircleCI pipeline numbers. It uses the
-public CI evidence, the consumer's actual configuration and its installed tree.
-
-    python3 .circleci/release_decision.py \
-      --orb-commit "$ORB_COMMIT" --orb-pipeline "$ORB_PIPELINE" \
-      --role-commit "$EPEL_COMMIT" --role-pipeline "$EPEL_PIPELINE" \
-      > release-decision.json
-
-Keep this JSON with the candidate's evidence for the human approving release.
-It records a UTC verification time, the original job URLs, both pack identities,
-the four actual lint exits and the decisions for individually changed controls.
-An eligible candidate has exit 0 from this command. Missing, failed or
-mismatched evidence produces a withheld decision and a nonzero exit.
-If the candidate SHA changes, rerun the Orb pipeline and use its consumer ZIP.

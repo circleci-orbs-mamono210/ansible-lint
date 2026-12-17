@@ -11,10 +11,12 @@ import shutil
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True
+import runtime_roles
+
 
 EVIDENCE = Path("/tmp/ansible-lint-integration-evidence")
-EPEL = "747af654d2a2e05c1cfabce9c0b79b2a1eae3650"
-REPOSITORY = "https://github.com/circleci-orbs-mamono210/ansible-lint"
+EPEL = runtime_roles.PIN
 
 
 def save(name, data):
@@ -24,8 +26,6 @@ def save(name, data):
 def setup(source, case):
     source = Path(source).resolve()
     case_fixtures = {"normal": "tests/fixtures/normal", "negative": "tests/fixtures/negative",
-                     "role": "test_resources", "playbook": "tests/fixtures/playbook",
-                     "both": "tests/fixtures/playbook",
                      "resource-class": "tests/fixtures/playbook", "custom-image": "tests/fixtures/playbook"}
     fixture = source / case_fixtures[case]
     if any(Path.cwd().iterdir()):
@@ -52,33 +52,23 @@ def setup(source, case):
             files[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
     if case in ("normal", "negative") and set(files) != {"playbook.yml"}:
         raise ValueError("Normal/negative fixtures must contain exactly one real playbook")
-    if case in ("playbook", "both", "resource-class", "custom-image"):
+    if case in runtime_roles.PLAYBOOK_CASES:
         from ansiblelint.file_utils import find_project_root
         project, _ = find_project_root([])
         if project.resolve() != Path.cwd().resolve():
             raise ValueError("Playbook fixture must be its own lint project root")
-    # The role fixture is checked out from this repository, never an external test repo.
     commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     if commit != os.environ["CIRCLE_SHA1"]:
         raise ValueError("Fixture source differs from CIRCLE_SHA1")
     calls, installs = [], []
-    if case in ("role", "both"):
-        url = os.environ["CIRCLE_REPOSITORY_URL"]
-        if url.startswith("git@github.com:"):
-            url = "https://github.com/" + url.split(":", 1)[1]
-        if url.removesuffix(".git") != REPOSITORY:
-            raise ValueError("Unexpected self-repository URL")
-        calls.append(["install", "git+" + os.environ["CIRCLE_REPOSITORY_URL"] + "," + commit])
-        installs.append({"name": "ansible-lint", "version": commit})
-    if case in ("playbook", "both", "resource-class", "custom-image"):
-        calls.append(["install", "-r", "roles/requirements.yml"])
-        installs.append({"name": "fixture_playbook_epel", "version": EPEL})
-    if calls:
+    if case in runtime_roles.PLAYBOOK_CASES:
+        runtime_roles.snapshot("clean")
         calls.append(["install", "-r", "molecule/default/requirements.yml"])
-        installs.append({"name": "mamono210.epel" if case == "role" else "fixture_molecule_epel",
-                         "version": EPEL})
-    roles = Path("/tmp/ansible-lint-installed-roles")
-    roles.mkdir(exist_ok=False)
+        installs.append({"name": runtime_roles.SCENARIO_ROLE, "version": EPEL})
+        roles = Path.home() / ".ansible/roles"
+    else:
+        roles = Path("/tmp/ansible-lint-installed-roles")
+        roles.mkdir(exist_ok=False)
     save("context.json", {"case": case, "commit": commit, "job_url": os.environ["CIRCLE_BUILD_URL"],
                           "fixture_directory": str(fixture.relative_to(source)), "fixture_sha256": files,
                           "working_directory": str(Path.cwd()), "expected_calls": calls,
@@ -107,7 +97,9 @@ def setup(source, case):
         (EVIDENCE / "lint.jsonl").write_text("")
     with open(os.environ["BASH_ENV"], "a", encoding="utf-8") as stream:
         stream.write("\nexport PATH=" + shlex.quote(str(bins)) + ':"$PATH"\n')
-        stream.write("export ANSIBLE_ROLES_PATH=" + shlex.quote(str(roles)) + "\n")
+        # Overriding this path hides the playbook role that lint caches in the project.
+        if case not in runtime_roles.PLAYBOOK_CASES:
+            stream.write("export ANSIBLE_ROLES_PATH=" + shlex.quote(str(roles)) + "\n")
     print(json.dumps({"case": case, "fixture_sha256": files, "expected_calls": calls}))
 
 
@@ -128,6 +120,8 @@ def lint(real, args):
         if (EVIDENCE / "lint-started").exists():
             raise ValueError("Extra no-argument linter invocation")
         (EVIDENCE / "lint-started").touch(exist_ok=False)
+        if json.loads((EVIDENCE / "context.json").read_text())["case"] in runtime_roles.PLAYBOOK_CASES:
+            save("before-lint.json", runtime_roles.snapshot("before"))
     # Positive tests observe and propagate the actual status unchanged.
     result = subprocess.run([real, *args], capture_output=True)
     name = "version" if args else "lint"
@@ -164,16 +158,13 @@ def verify():
         installed.append(wanted)
     records = [json.loads(x) for x in Path("/tmp/ansible-lint-ci-evidence/repositories.jsonl").read_text().splitlines()]
     archives = [r for r in records if r["kind"] == "installed-role-archive"]
+    role_snapshots = {}
     if expected:
-        for r in archives:
-            allowed = ((r["repository"] == "https://github.com/ansible-roles-mamono210/epel" and r["commit"] == EPEL)
-                       or (context["case"] in ("role", "both") and r["repository"] == REPOSITORY and r["commit"] == context["commit"]))
-            if not allowed:
-                raise ValueError("Unpinned or unexpected dependency archive")
-        if not any(r["commit"] == EPEL for r in archives):
-            raise ValueError("Missing pinned external role archive")
-        if context["case"] in ("role", "both") and not any(r["commit"] == context["commit"] for r in archives):
-            raise ValueError("Missing self-repository archive")
+        if len(archives) != 2 or any(r["repository"] != "https://github.com/ansible-roles-mamono210/epel"
+                                     or r["commit"] != EPEL for r in archives):
+            raise ValueError("Expected two pinned epel archives")
+        role_snapshots = {"before": json.loads((EVIDENCE / "before-lint.json").read_text()),
+                          "after": runtime_roles.snapshot("after")}
     elif archives:
         raise ValueError("Unexpected dependency archive")
     violations = []
@@ -201,6 +192,7 @@ def verify():
         violations = checked["violations"]
     report = {"result": "passed", "case": context["case"], "commit": context["commit"],
               "job_url": context["job_url"], "installed_roles": installed,
+              "role_snapshots": role_snapshots,
               "fixture_sha256": context["fixture_sha256"], "pre_lint_galaxy": pre_lint,
               "lint": {"argv": final["args"], "exit_code": final["exit_code"], "violations": violations},
               "execute_success_evidence": "Previous public ansible-lint/execute steps in this same job"}

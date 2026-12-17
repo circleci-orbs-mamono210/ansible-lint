@@ -1,4 +1,4 @@
-"""Cross-check four real epel jobs against the original ordinary injection artifact."""
+"""Replay the four v2.1.0 epel controls. Cannot establish v3 readiness."""
 
 import argparse
 import json
@@ -216,7 +216,7 @@ def run(args, *, exercise_caller=False):
     role = fetch_pipeline(REPO, args.role_pipeline, args.role_commit)
     match(role["vcs"].get("branch") == "5587", "epel run must use its 5587 branch")
     record, raw = producer(orb, args.pack_workflow)
-    expected = files(record, raw, base_config())
+    expected = files(record, raw, base_config(), replay_v2=True)
     source, caller = deployed(role, raw, expected)
     wf = workflow(role, "short-name-5587", args.role_workflow)
     passed(wf)

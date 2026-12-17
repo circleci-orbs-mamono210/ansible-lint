@@ -8,39 +8,31 @@ import sys
 
 import yaml
 
+import runtime_roles
+
 sys.path.insert(0, str(Path(__file__).resolve().parent / "omitted-roles"))
-from evidence import LOCK, ORB, REPO, ROUTES, SOURCE, api, digest, git, items, need, passed, read, save, select
+from evidence import LOCK, ORB, ROUTES, SOURCE, api, digest, git, items, need, passed, read, save, select
 
-
-# Keep these maps intact for the 2.1.0 release graph until the #5624 cutover.
-LEGACY = "2.1.0"
 V3 = "3.0.0"
 DEFAULT = {
-    "normal-test": "normal", "role-test": "role", "playbook-test": "playbook",
-    "both-flags-test": "both", "negative-test": "negative",
+    "normal-test": "normal", "negative-test": "negative",
     "resource-class-test": "resource-class", "custom-image-test": "custom-image",
 }
 PYTHON = {
-    "python-install-test": "normal", "python-role-test": "role", "python-playbook-test": "playbook",
-    "python-both-flags-test": "both", "python-molecule-test": "molecule",
+    "python-install-test": "normal", "python-molecule-test": "molecule",
     "python-negative-test": "negative", "python-resource-class-test": "resource-class",
     "python-direct-docker-test": "normal", "python-install-first-test": "plain",
     "python-reinstall-test": "plain", "python-pip-settings-test": "plain",
 }
 # These jobs validate the executor or exercise install without calling execute.
 INSTALL_JOBS = ("python-executor-test", "python-failure-test", "python-explicit-image-test", "default-install-test")
-PLAYBOOK = ["install", "-r", "roles/requirements.yml"]
 SCENARIO = ["install", "-r", "molecule/default/requirements.yml"]
 
 
 def execute_jobs(target_release):
-    """Legacy regressions only. The standard Git-root matrix has separate receipts."""
-    need(target_release in (LEGACY, V3), "unsupported regression target")
-    jobs = {**DEFAULT, **PYTHON}
-    if target_release == V3:
-        # The six true-flag cases are replaced by rejection and migration tests.
-        return {name: case for name, case in jobs.items() if case not in ("role", "playbook", "both")}
-    return jobs
+    """The standard Git-root matrix has its own receipts."""
+    need(target_release == V3, "unsupported regression target")
+    return {**DEFAULT, **PYTHON}
 
 
 def job_url(job):
@@ -62,8 +54,9 @@ def python_result(report):
          "unexpected final command or failed setup")
     galaxy = [c["arguments"] for c in calls[:-1] if c["name"] == "ansible-galaxy"]
     roles = [{"name": r["name"], "version": r["installed"]} for r in observed.get("T17", {}).get("roles", [])]
-    return galaxy, roles, {"argv": lint["arguments"], "exit_code": lint["exit_code"],
-                          "violations": observed["T13"].get("violations", [])}
+    snapshots = observed.get("T17", {}).get("role_snapshots", {})
+    return galaxy, roles, snapshots, {"argv": lint["arguments"], "exit_code": lint["exit_code"],
+                                     "violations": observed["T13"].get("violations", [])}
 
 
 def runtime_result(name, case, report, job, sha, expectations):
@@ -71,54 +64,45 @@ def runtime_result(name, case, report, job, sha, expectations):
          ("passed", sha, case, job_url(job)), f"{name}: foreign or unsuccessful job report")
     if name in DEFAULT:
         galaxy, roles, lint = report["pre_lint_galaxy"], report["installed_roles"], report["lint"]
+        snapshots = report.get("role_snapshots", {})
     else:
         need(report["job"] == name, f"{name}: Python job name mismatch")
-        galaxy, roles, lint = python_result(report)
+        galaxy, roles, snapshots, lint = python_result(report)
     need(case in expectations, f"{name}: unsupported regression case {case}")
-    calls, target_roles = expectations[case]
+    calls, target_roles, lint_roles = expectations[case]
     need(galaxy == calls and roles == target_roles, f"{name}: wrong pre-lint Galaxy sequence or role revisions")
+    before = {role["name"]: role["version"] for role in target_roles}
+    after = {**before, **{role["name"]: role["version"] for role in lint_roles}}
+    need(snapshots == ({"before": before, "after": after} if lint_roles else {}),
+         f"{name}: wrong role revisions at lint entry or exit")
     violations = read(SOURCE / "tests/negative-expected.json")["violations"] if case == "negative" else []
     expected_exit = 2 if case == "negative" else 0
     need(lint == {"argv": [], "exit_code": expected_exit, "violations": violations},
          f"{name}: unexpected final lint invocation, exit or finding")
     return {"case": case, "job": job["job_number"], "job_url": job_url(job), "pre_lint_galaxy": galaxy,
-            "installed_roles": roles, "lint": lint}
+            "installed_roles": roles, "lint_installed_roles": lint_roles, "role_snapshots": snapshots, "lint": lint}
 
 
-def expectations(sha, repository_url, target_release=LEGACY):
-    need(target_release in (LEGACY, V3), "unsupported regression target")
-    need(repository_url.removesuffix(".git") in (REPO, "git@github.com:" + ORB),
-         "unexpected repository URL for the consumer fixture")
-
+def expectations():
     def pinned(path):
         role, = yaml.safe_load((SOURCE / path).read_bytes())["roles"]
+        need(role["version"] == runtime_roles.PIN, "unexpected regression fixture revision")
         return {"name": role["name"], "version": role["version"]}
 
     role_scenario = pinned("test_resources/molecule/default/requirements.yml")
     play_scenario = pinned("tests/fixtures/playbook/molecule/default/requirements.yml")
-    common = {"normal": ([], []), "negative": ([], []), "plain": ([], []),
-              "molecule": ([SCENARIO], [role_scenario])}
-    if target_release == V3:
-        # The playbook fixture still has two separate dependencies. Only the
-        # scenario belongs to execute before lint starts, on either executor.
-        scenario = ([SCENARIO], [play_scenario])
-        return {**common, "resource-class": scenario, "custom-image": scenario}
-
-    self_call = ["install", f"git+{repository_url},{sha}"]
-    self_role = {"name": ORB.rsplit("/", 1)[1], "version": sha}
-    playbook = pinned("tests/fixtures/playbook/roles/requirements.yml")
-    play = ([PLAYBOOK, SCENARIO], [playbook, play_scenario])
-    return {**common, "role": ([self_call, SCENARIO], [self_role, role_scenario]),
-            "both": ([self_call, *play[0]], [self_role, *play[1]]),
-            "playbook": play, "resource-class": play, "custom-image": play}
+    external = pinned("tests/fixtures/playbook/roles/requirements.yml")
+    # Each tuple records pre-lint requests, scenario roles and roles installed by lint.
+    play = ([SCENARIO], [play_scenario], [external])
+    return {"normal": ([], [], []), "negative": ([], [], []), "plain": ([], [], []),
+            "molecule": ([SCENARIO], [role_scenario], []), "resource-class": play, "custom-image": play}
 
 
 def require_release(record, target_release):
-    # Receipts made by the 2.1.0 jobs predate the target_release field.
-    need(record.get("target_release", LEGACY) == target_release, "wrong scenario evidence release")
+    need(record.get("target_release") == target_release == V3, "wrong scenario evidence release")
 
 
-def scenario_controls(work, pack, jobs, sha, pipeline, workflow, target_release=LEGACY):
+def scenario_controls(work, pack, jobs, sha, pipeline, workflow, target_release=V3):
     controls = read(work / "scenario-controls.json")
     require_release(pack, target_release)
     require_release(controls, target_release)
@@ -152,11 +136,10 @@ def scenario_controls(work, pack, jobs, sha, pipeline, workflow, target_release=
     return controls
 
 
-def verify(work, dest, target_release=LEGACY):
+def verify(work, dest, target_release=V3):
     case_jobs = execute_jobs(target_release)
-    if target_release == V3:
-        need({p.name for p in work.glob("*.runtime.json")} == {name + ".runtime.json" for name in case_jobs},
-             "missing or unexpected v3 regression reports")
+    need({p.name for p in work.glob("*.runtime.json")} == {name + ".runtime.json" for name in case_jobs},
+         "missing or unexpected v3 regression reports")
     sha, pipeline, workflow = (os.environ[k] for k in ("CIRCLE_SHA1", "RUNTIME_PIPELINE_ID", "CIRCLE_WORKFLOW_ID"))
     need(git(SOURCE, "rev-parse", "HEAD") == sha, "foreign Orb checkout")
     p = api("pipeline/" + pipeline)
@@ -172,7 +155,7 @@ def verify(work, dest, target_release=LEGACY):
     pack = read(work / "omitted-pack/pack.json")
     need(pack["pipeline_number"] == p["number"], "pack pipeline number mismatch")
     controls = scenario_controls(work, pack, jobs, sha, pipeline, workflow, target_release)
-    want = expectations(sha, os.environ["CIRCLE_REPOSITORY_URL"], target_release)
+    want = expectations()
     runs = {}
     for name, case in case_jobs.items():
         source = work / (name + ".runtime.json")
@@ -194,10 +177,8 @@ def verify(work, dest, target_release=LEGACY):
         "scenario_controls_job": job_url(actual["omitted-results"]),
         "scenario_input": controls["runs"][0]["input"], "execute_jobs": runs,
         "install_jobs": {n: {"status": actual[n]["status"], "job_url": job_url(actual[n])} for n in INSTALL_JOBS},
-        "negative_attempts": attempts,
+        "negative_attempts": attempts, "target_release": target_release,
     }
-    if target_release == V3:
-        result["target_release"] = target_release
     save(dest / "runtime-regression.json", result)
     print(f"Verified {len(runs)} execute jobs, {len(INSTALL_JOBS)} executor/install jobs and both #5586 C5 runs.")
 
@@ -206,7 +187,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--target-release", choices=(LEGACY, V3), default=LEGACY)
+    parser.add_argument("--target-release", choices=(V3,), default=V3)
     args = parser.parse_args()
     args.destination.mkdir(parents=True, exist_ok=True)
     try:

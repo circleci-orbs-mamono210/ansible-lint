@@ -1,4 +1,4 @@
-"""Offline checks of the dormant workflow fragment. No request to CircleCI."""
+"""Offline checks of the tracked workflow fragment. No request to CircleCI."""
 
 from copy import deepcopy
 import hashlib
@@ -61,7 +61,7 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(len(self.plan), 17)
         self.assertCountEqual(self.plan[-1]["omitted-results"]["requires"], expected)
         self.assertEqual(set(self.check()), expected)
-        self.assertEqual(evidence.CASES, ("external", "self", "scenario", "none"))
+        self.assertEqual(evidence.CASES, standard.CASES)
         for entry in self.plan[:-1]:
             key, job = next(iter(entry.items()))
             self.assertEqual(job["requires"], ["omitted-pack"])

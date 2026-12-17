@@ -35,7 +35,8 @@ def base_config():
         return r.read()
 
 
-def render(base, raw, source):
+def _render_legacy(base, raw, source):
+    """Reconstruct v2.1.0 only when verifying archived #5587 results."""
     need(digest(base) == BASE_CONFIG_SHA256, "unexpected epel base configuration")
     need(
         raw.endswith(b"\n") and b"\r" not in raw and digest(raw) == source["yaml_sha256"],
@@ -109,11 +110,14 @@ def render(base, raw, source):
     return config
 
 
-def files(record, raw, base):
+def files(record, raw, base, *, replay_v2=False):
     import yaml
 
-    release = record.get("target_release", "2.1.0")
-    need(release in ("2.1.0", V3), "unknown pack target")
+    release = record.get("target_release")
+    if replay_v2:
+        need(release in (None, "2.1.0"), "wrong v2 replay target")
+    else:
+        need(release == V3, "expected a v3 injection pack")
     keys = (
         "orb_commit",
         "src_tree",
@@ -207,7 +211,7 @@ def files(record, raw, base):
             epel_base=BASE,
             scripts={n: digest(data) for n, data in scripts.items()},
         )
-        config = render(base, raw, source)
+        config = _render_legacy(base, raw, source)
     source["config_sha256"] = digest(config)
     return {
         ".circleci/config.yml": config,
@@ -373,18 +377,15 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("pack", type=Path)
     p.add_argument("output", type=Path)
-    p.add_argument("--target-release", choices=("2.1.0", V3), default="2.1.0")
+    p.add_argument("--target-release", choices=(V3,), required=True)
     p.add_argument("--base-config", type=Path, help="offline copy of the pinned epel config")
     p.add_argument("--check", action="store_true", help="verify an existing v3 ZIP")
     args = p.parse_args()
     record = json.loads((args.pack / "pack.json").read_bytes())
-    need(record.get("target_release", "2.1.0") == args.target_release, "wrong target release")
-    need(not args.check or args.target_release == V3, "expected a v3 ZIP")
-    if args.target_release == V3:
-        check_producer(record, args.pack)
+    need(record.get("target_release") == args.target_release, "wrong target release")
+    check_producer(record, args.pack)
     raw = (args.pack / "orb.yml").read_bytes()
     base = args.base_config.read_bytes() if args.base_config else base_config()
     if not args.check:
         write_zip(args.output, files(record, raw, base))
-    if args.target_release == V3:
-        print(json.dumps(check_v3_zip(args.output, record, raw, base), indent=2))
+    print(json.dumps(check_v3_zip(args.output, record, raw, base), indent=2))

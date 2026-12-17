@@ -2,20 +2,6 @@
 description: >
   Execute Ansible lint
 
-parameters:
-  molecule_role_test:
-    description: >
-      Install the current repository at CIRCLE_SHA1 as an Ansible role before
-      linting. Molecule requirements are installed independently of this flag.
-    default: false
-    type: boolean
-  molecule_playbook_test:
-    description: >
-      Install roles from roles/requirements.yml before linting.
-      Molecule requirements are installed independently of this flag.
-    default: false
-    type: boolean
-
 steps:
   - run:
       name: Show Ansible lint version
@@ -27,11 +13,8 @@ steps:
         ansible --version
         ansible-community --version
   - run:
-      name: Install the role and dependent roles for Molecule tests
+      name: Install Molecule scenario requirements
       command: <<include(scripts/install-molecule-test-roles.sh)>>
-      environment:
-        PARAM_MOLECULE_ROLE_TEST: << parameters.molecule_role_test >>
-        PARAM_MOLECULE_PLAYBOOK_TEST: << parameters.molecule_playbook_test >>
   - run:
       name: Execute Ansible lint
       command: ansible-lint

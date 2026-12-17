@@ -25,6 +25,7 @@ commands:
           command: >-
             python3 /tmp/omitted-orb/.circleci/omitted-roles/check.py prepare
             << parameters.case >> << parameters.route >> /tmp/omitted-evidence /tmp/omitted-inputs/omitted-pack
+            --target-release 3.0.0
   verify-omitted:
     parameters:
       receipt:
@@ -133,12 +134,6 @@ commands:
     parameters:
       case:
         type: string
-      molecule_role_test:
-        type: boolean
-        default: false
-      molecule_playbook_test:
-        type: boolean
-        default: false
     steps:
       - checkout:
           path: /tmp/ansible-lint-orb-source
@@ -150,9 +145,7 @@ commands:
       - check-python-install:
           phase: after-install
           title: Check the managed environment and command resolution in a separate step
-      - ansible-lint/execute:
-          molecule_role_test: << parameters.molecule_role_test >>
-          molecule_playbook_test: << parameters.molecule_playbook_test >>
+      - ansible-lint/execute
       - check-python-install:
           phase: after-execute
           title: Require the expected calls, dependencies and lint result of the real execute
@@ -186,18 +179,24 @@ jobs:
     steps:
       - checkout
       - run:
+          name: Test the standard inputs and consumer evidence checks
+          command: |
+            python3 -B -m unittest discover -s .circleci/omitted-roles -v
+            python3 -B -m unittest discover -s .circleci/short-name -v
+            python3 -B .circleci/role-handoff/test_verify.py
+      - run:
           name: Identify the ordinary injection pack and the actual continuation config
           environment:
             OMITTED_PIPELINE_ID: << pipeline.id >>
-          command: python3 .circleci/omitted-roles/evidence.py pack /tmp/omitted-inputs/omitted-pack
+          command: python3 .circleci/omitted-roles/evidence.py pack /tmp/omitted-inputs/omitted-pack --target-release 3.0.0
       - store_artifacts:
           path: /tmp/omitted-inputs/omitted-pack
           destination: omitted-pack
       - run:
-          name: Build the epel short-name controls from this pack
+          name: Build and verify the six epel checks from this injection pack
           command: >-
             python3 .circleci/short-name/bundle.py /tmp/omitted-inputs/omitted-pack
-            /tmp/short-name-output/epel-5587.zip
+            /tmp/short-name-output/epel-5587.zip --target-release 3.0.0
       - store_artifacts:
           path: /tmp/short-name-output
           destination: short-name
@@ -211,13 +210,20 @@ jobs:
     parameters:
       case:
         type: enum
-        enum: [external, self, scenario, none]
+        enum: [external, self, scenario, none, mixed, preinstall, normal, negative]
     steps:
       - checkout:
           path: /tmp/omitted-orb
       - prepare-omitted:
           route: default
           case: << parameters.case >>
+      - when:
+          condition:
+            equal: [preinstall, << parameters.case >>]
+          steps:
+            - run:
+                name: Install the external role in a consumer step
+                command: python3 /tmp/omitted-orb/.circleci/omitted-roles/check.py preinstall /tmp/omitted-evidence
       - ansible-lint/execute
       - verify-omitted:
           receipt: omitted-default-<< parameters.case >>.json
@@ -227,7 +233,7 @@ jobs:
     parameters:
       case:
         type: enum
-        enum: [external, self, scenario, none]
+        enum: [external, self, scenario, none, mixed, preinstall, normal, negative]
     steps:
       - checkout:
           path: /tmp/omitted-orb
@@ -235,6 +241,13 @@ jobs:
       - prepare-omitted:
           route: python
           case: << parameters.case >>
+      - when:
+          condition:
+            equal: [preinstall, << parameters.case >>]
+          steps:
+            - run:
+                name: Install the external role in a consumer step
+                command: python3 /tmp/omitted-orb/.circleci/omitted-roles/check.py preinstall /tmp/omitted-evidence
       - ansible-lint/execute
       - verify-omitted:
           receipt: omitted-python-<< parameters.case >>.json
@@ -245,10 +258,10 @@ jobs:
       - attach_workspace:
           at: /tmp/omitted-inputs
       - run:
-          name: Bind all eight jobs and the two scenario controls to the same pack
+          name: Bind all 16 jobs and the two scenario controls to the same pack
           environment:
             OMITTED_PIPELINE_ID: << pipeline.id >>
-          command: python3 .circleci/omitted-roles/evidence.py aggregate /tmp/omitted-inputs /tmp/omitted-results
+          command: python3 .circleci/omitted-roles/evidence.py aggregate /tmp/omitted-inputs /tmp/omitted-results --target-release 3.0.0
       - store_artifacts:
           path: /tmp/omitted-results
           destination: omitted-results
@@ -263,10 +276,13 @@ jobs:
       - attach_workspace:
           at: /tmp/runtime-inputs
       - run:
+          name: Test the runtime report checks
+          command: python3 -B .circleci/test-runtime-regression.py
+      - run:
           name: Check runtime regressions and the two same-candidate scenario controls
           environment:
             RUNTIME_PIPELINE_ID: << pipeline.id >>
-          command: python3 .circleci/runtime-regression.py /tmp/runtime-inputs /tmp/runtime-results
+          command: python3 .circleci/runtime-regression.py /tmp/runtime-inputs /tmp/runtime-results --target-release 3.0.0
       - store_artifacts:
           path: /tmp/runtime-results
           destination: runtime-regression
@@ -277,7 +293,10 @@ jobs:
       - attach_workspace:
           at: /tmp/execute-config-input
       - run:
-          name: Compile nine valid calls and six legacy calls and compare expanded steps
+          name: Test configuration evidence checks
+          command: python3 -B .circleci/test-validate-execute-config.py
+      - run:
+          name: Compile two argument-free calls and reject 12 calls with removed parameters
           environment:
             CONFIG_PIPELINE_ID: << pipeline.id >>
           command: >-
@@ -299,7 +318,7 @@ jobs:
       - attach_workspace:
           at: /tmp/execute-config-input
       - run:
-          name: Recheck the publication pack, compiler responses and seven step comparisons
+          name: Recheck the publication pack and all 14 configuration results
           environment:
             CONFIG_PIPELINE_ID: << pipeline.id >>
           command: python3 .circleci/validate-execute-config.py confirm /tmp/execute-config-input
@@ -313,9 +332,13 @@ jobs:
   release-gate:
     executor: ansible-lint/default
     steps:
-      - checkout
+      - checkout:
+          method: full
       - attach_workspace:
           at: /tmp/release-inputs
+      - run:
+          name: Test the release evidence checks
+          command: python3 -B .circleci/test-release-gate.py
       - run:
           name: Check the tag configuration, evidence and every required job
           environment:
@@ -334,42 +357,10 @@ jobs:
     steps:
       - prepare-integration:
           case: normal
-      # Both public parameters deliberately use their default false values.
       - ansible-lint/execute
       - verify-integration
       - collect-ci-evidence:
           dependencies: false
-  role-test:
-    executor: ansible-lint/default
-    working_directory: /tmp/ansible-lint-case
-    steps:
-      - prepare-integration:
-          case: role
-      - ansible-lint/execute:
-          molecule_role_test: true
-      - verify-integration
-      - collect-ci-evidence
-  playbook-test:
-    executor: ansible-lint/default
-    working_directory: /tmp/ansible-lint-case
-    steps:
-      - prepare-integration:
-          case: playbook
-      - ansible-lint/execute:
-          molecule_playbook_test: true
-      - verify-integration
-      - collect-ci-evidence
-  both-flags-test:
-    executor: ansible-lint/default
-    working_directory: /tmp/ansible-lint-case
-    steps:
-      - prepare-integration:
-          case: both
-      - ansible-lint/execute:
-          molecule_role_test: true
-          molecule_playbook_test: true
-      - verify-integration
-      - collect-ci-evidence
   negative-test:
     executor: ansible-lint/default
     working_directory: /tmp/ansible-lint-case
@@ -405,8 +396,7 @@ jobs:
     steps:
       - prepare-integration:
           case: resource-class
-      - ansible-lint/execute:
-          molecule_playbook_test: true
+      - ansible-lint/execute
       - verify-integration
       - collect-ci-evidence
   custom-image-test:
@@ -419,8 +409,7 @@ jobs:
       - prepare-integration:
           case: custom-image
           image-lock: tests/custom-image-lock.json
-      - ansible-lint/execute:
-          molecule_playbook_test: true
+      - ansible-lint/execute
       - verify-integration
       - collect-ci-evidence
   python-executor-test:
@@ -456,7 +445,6 @@ jobs:
       - check-python-install:
           phase: after-install
           title: Check the managed environment and command resolution in a separate step
-      # Both public parameters deliberately use their default false values.
       - ansible-lint/execute
       - check-python-install:
           phase: after-execute
@@ -466,31 +454,8 @@ jobs:
           destination: python-install-evidence
       - retain-runtime-report:
           report: /tmp/ansible-lint-python-install-evidence/python-install.json
-  # --- New path: the inputs of the existing six categories (#5539) ---------
-  python-role-test:
-    executor: ansible-lint/python
-    working_directory: /tmp/ansible-lint-case
-    steps:
-      - python-path:
-          case: role
-          molecule_role_test: true
-  python-playbook-test:
-    executor: ansible-lint/python
-    working_directory: /tmp/ansible-lint-case
-    steps:
-      - python-path:
-          case: playbook
-          molecule_playbook_test: true
-  python-both-flags-test:
-    executor: ansible-lint/python
-    working_directory: /tmp/ansible-lint-case
-    steps:
-      - python-path:
-          case: both
-          molecule_role_test: true
-          molecule_playbook_test: true
   python-molecule-test:
-    # Both flags are false, and Molecule requirements exist.
+    # The Orb installs the scenario requirements before lint.
     executor: ansible-lint/python
     working_directory: /tmp/ansible-lint-case
     steps:
@@ -530,7 +495,6 @@ jobs:
     steps:
       - python-path:
           case: resource-class
-          molecule_playbook_test: true
   # --- New path: other supported uses ------------------------------------
   python-direct-docker-test:
     # Contract E3: a job that names the verified digest itself. Both pack jobs
@@ -782,6 +746,30 @@ workflows:
           requires:
             - omitted-pack
           filters: *filters
+      - omitted-default:
+          name: omitted-default-mixed
+          case: mixed
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-default:
+          name: omitted-default-preinstall
+          case: preinstall
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-default:
+          name: omitted-default-normal
+          case: normal
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-default:
+          name: omitted-default-negative
+          case: negative
+          requires:
+            - omitted-pack
+          filters: *filters
       - omitted-python:
           name: omitted-python-external
           case: external
@@ -806,24 +794,50 @@ workflows:
           requires:
             - omitted-pack
           filters: *filters
+      - omitted-python:
+          name: omitted-python-mixed
+          case: mixed
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-python:
+          name: omitted-python-preinstall
+          case: preinstall
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-python:
+          name: omitted-python-normal
+          case: normal
+          requires:
+            - omitted-pack
+          filters: *filters
+      - omitted-python:
+          name: omitted-python-negative
+          case: negative
+          requires:
+            - omitted-pack
+          filters: *filters
       - omitted-results:
           requires:
             - omitted-default-external
             - omitted-default-self
             - omitted-default-scenario
             - omitted-default-none
+            - omitted-default-mixed
+            - omitted-default-preinstall
+            - omitted-default-normal
+            - omitted-default-negative
             - omitted-python-external
             - omitted-python-self
             - omitted-python-scenario
             - omitted-python-none
+            - omitted-python-mixed
+            - omitted-python-preinstall
+            - omitted-python-normal
+            - omitted-python-negative
           filters: *filters
       - normal-test:
-          filters: *filters
-      - role-test:
-          filters: *filters
-      - playbook-test:
-          filters: *filters
-      - both-flags-test:
           filters: *filters
       - negative-test:
           filters: *filters
@@ -834,12 +848,6 @@ workflows:
       - python-executor-test:
           filters: *filters
       - python-install-test:
-          filters: *filters
-      - python-role-test:
-          filters: *filters
-      - python-playbook-test:
-          filters: *filters
-      - python-both-flags-test:
           filters: *filters
       - python-molecule-test:
           filters: *filters
@@ -868,17 +876,17 @@ workflows:
                 name: Verify the actual publication archive preserves the exit code
                 command: bash .circleci/verify-packed-orb.sh dist/orb_source.tar.gz publication
             - run:
-                name: Run the 2.1.0 self-test for the publication pack
+                name: Run the 3.0.0 self-test for the publication pack
                 environment:
                   PACK_PIPELINE_ID: << pipeline.id >>
                 command: >-
                   bash .circleci/test-compare-baseline.sh publication
-                  /tmp/ansible-lint-pack-evidence 2.1.0
+                  /tmp/ansible-lint-pack-evidence 3.0.0
             - run:
-                name: Check the publication pack for zero public differences from 2.0.0
+                name: Check the publication pack against the adopted changes from 2.1.0
                 environment:
                   PACK_PIPELINE_ID: << pipeline.id >>
-                command: bash .circleci/verify-packed-baseline.sh dist/orb_source.tar.gz publication 2.1.0
+                command: bash .circleci/verify-packed-baseline.sh dist/orb_source.tar.gz publication 3.0.0
             - run:
                 name: Verify the actual publication archive holds this commit's install command
                 command: bash .circleci/verify-packed-install.sh dist/orb_source.tar.gz publication
@@ -888,7 +896,7 @@ workflows:
             - persist_to_workspace:
                 root: /tmp/ansible-lint-pack-evidence
                 paths:
-                  - baseline-publication.json
+                  - baseline-3.0.0-publication.json
           filters: *filters
       - validate-execute-config:
           requires:
@@ -902,17 +910,11 @@ workflows:
           requires:
             - omitted-results
             - normal-test
-            - role-test
-            - playbook-test
-            - both-flags-test
             - negative-test
             - resource-class-test
             - custom-image-test
             - python-executor-test
             - python-install-test
-            - python-role-test
-            - python-playbook-test
-            - python-both-flags-test
             - python-molecule-test
             - python-negative-test
             - python-resource-class-test
@@ -946,19 +948,35 @@ workflows:
                   set -eu
                   cd /tmp/validated-publication-pack
                   archive_hash=$(sha256sum orb_source.tar.gz)
-                  jq -es --arg commit "${CIRCLE_SHA1:?}" --arg pipeline "${CONFIG_PIPELINE_ID:?}" \
-                    --arg archive "${archive_hash%% *}" '
-                      length == 1 and (.[0] | .result == "passed" and .commit == $commit
-                        and .pipeline_id == $pipeline and .pack.archive_sha256 == $archive)
-                    ' confirmed-execute-config.json > /dev/null
-                  jq -es --arg commit "${CIRCLE_SHA1:?}" --arg pipeline "${CONFIG_PIPELINE_ID:?}" \
+                  tar -xOzf orb_source.tar.gz ./orb.yml > /tmp/publication-orb.yml
+                  cmp omitted-pack/orb.yml /tmp/publication-orb.yml
+                  member_hash=$(sha256sum /tmp/publication-orb.yml)
+                  comparison_hash=$(sha256sum baseline-3.0.0-publication.json)
+                  confirmed_hash=$(sha256sum confirmed-execute-config.json)
+                  jq -en --arg commit "${CIRCLE_SHA1:?}" --arg pipeline "${CONFIG_PIPELINE_ID:?}" \
                     --arg workflow "${CIRCLE_WORKFLOW_ID:?}" --arg tag "${CIRCLE_TAG:?}" \
-                    --arg archive "${archive_hash%% *}" '
-                      length == 1 and (.[0] | .result == "passed" and .commit == $commit
-                        and .pipeline_id == $pipeline and .workflow == $workflow
-                        and .event_tag == $tag and .target_tag == $tag
-                        and .review.rc011 == "passed" and .archive_sha256 == $archive)
-                    ' release-gate.json > /dev/null
+                    --arg archive "${archive_hash%% *}" --arg member "${member_hash%% *}" \
+                    --arg comparison "${comparison_hash%% *}" --arg confirmed "${confirmed_hash%% *}" \
+                    --slurpfile baseline baseline-3.0.0-publication.json \
+                    --slurpfile config confirmed-execute-config.json --slurpfile gate release-gate.json '
+                      $tag == "v3.0.0"
+                      and all([$baseline, $config, $gate][];
+                        length == 1 and .[0].result == "passed"
+                        and .[0].commit == $commit and .[0].pipeline_id == $pipeline)
+                      and ($baseline[0] | .purpose == "publication" and .archive_sha256 == $archive
+                        and .candidate.sha256 == $member and .baseline_version == "2.1.0"
+                        and .target_release == "3.0.0" and .category == "adopted-differences")
+                      and ($config[0].pack | .archive_sha256 == $archive and .member_sha256 == $member
+                        and .comparison_file == "baseline-3.0.0-publication.json"
+                        and .comparison_sha256 == $comparison and .baseline_version == "2.1.0"
+                        and .target_release == "3.0.0")
+                      and ($gate[0] | .workflow == $workflow and .event_tag == $tag and .target_tag == $tag
+                        and .review.rc010 == "passed" and .review.rc011 == "passed"
+                        and .archive_sha256 == $archive and .yaml_sha256 == $member
+                        and .confirmed_sha256 == $confirmed
+                        and .producer.target_release == "3.0.0" and .producer.yaml_sha256 == $member
+                        and .adopted_commit == "c2f8624f7d93be8715f62e666bd068892af2de6c")
+                    ' > /dev/null
           requires:
             - release-gate
             - runtime-regression
@@ -967,16 +985,11 @@ workflows:
             - validate-execute-config
             - verify-execute-config-evidence
             - normal-test
-            - role-test
-            - playbook-test
             - negative-test
             - resource-class-test
             - custom-image-test
             - python-executor-test
             - python-install-test
-            - python-role-test
-            - python-playbook-test
-            - python-both-flags-test
             - python-molecule-test
             - python-negative-test
             - python-resource-class-test

@@ -218,6 +218,18 @@ class BundleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name):
                     bundle.files(self.record, self.raw, BASE)
 
+    def test_no_legacy_fallback(self):
+        for release in (None, "2.1.0", "3.1.0"):
+            record = dict(self.record)
+            if release is None:
+                del record["target_release"]
+            else:
+                record["target_release"] = release
+            with self.subTest(release=release), self.assertRaisesRegex(ValueError, "v3 injection"):
+                bundle.files(record, self.raw, BASE)
+        with self.assertRaisesRegex(ValueError, "v2 replay"):
+            bundle.files(self.record, self.raw, BASE, replay_v2=True)
+
     def test_wrong_base_or_old_pack(self):
         with self.assertRaises(ValueError):
             bundle.files(self.record, self.raw, self.members[CONFIG])
