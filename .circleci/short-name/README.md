@@ -70,10 +70,68 @@ python3 -B -m unittest discover -s .circleci/short-name -v
 python3 -B .circleci/short-name/check_observation.py "$ZIP" "$WORK"
 ```
 
-両リポジトリの実行結果を合わせた公開前判定は #5626 で扱う。個々の検査結果だけで公開を決めない。
+## 同じ候補の公開前判定
+
+Orb 側の `release-gate` が成功したら、同じ pipeline の `omitted-pack` から
+`short-name/epel-5587.zip` を取得する。上記の手順で ZIP を検査し、epel の `5587` に適用する。
+設定と観測コードだけをコミットし、A・B・事前配置の6ジョブが終わるまで待つ。
+A は lint が終了 `2` となり、短名未発見だけを検出したときに検証ジョブが成功する。
+
+両リポジトリで、検査したコミットの `git rev-parse HEAD` と CircleCI の pipeline 番号を控える。
+同じブランチへの次の push や、別の pipeline の成功記録を混ぜない。
+
+| 環境変数 | 値 |
+| --- | --- |
+| `ORB_SHA` | ZIP を生成した ansible-lint の40桁のコミット SHA |
+| `ORB_PIPELINE` | その Orb のブランチ pipeline 番号 |
+| `ROLE_SHA` | ZIP の6ファイルを適用した epel の40桁のコミット SHA |
+| `ROLE_PIPELINE` | その epel の `5587` の pipeline 番号 |
+
+Orb 候補をチェックアウトしたリポジトリのルートで実行する。
+Git の履歴には #5620 の採用コミット `c2f8624f7d93be8715f62e666bd068892af2de6c` が必要。
+Python 3、PyYAML、Git と、GitHub・CircleCI の公開 API と Artifacts への読み取りアクセスを使う。
+設定の再送信、ジョブ起動、タグ付与、公開は行わない。
+
+```bash
+test "$(git rev-parse HEAD)" = "$ORB_SHA" &&
+python3 -B .circleci/release_decision.py \
+  --orb-commit "$ORB_SHA" --orb-pipeline "$ORB_PIPELINE" \
+  --role-commit "$ROLE_SHA" --role-pipeline "$ROLE_PIPELINE" \
+  > decision.json
+```
+
+同名の workflow を再実行した場合は `--orb-workflow` に `test-deploy`、
+`--role-workflow` に `short-name-v3` の UUID を指定する。`lint-pack` は
+`release-gate` が使った回を選ぶ。`--pack-workflow` を指定した場合も同じ UUID が必要。
+再照合時は同じ4入力と選択した UUID を使い、前回の `decision.json` を別名で保存しておく。
+
+| 照合箇所 | 確認する内容 |
+| --- | --- |
+| `orb_gate` | 両 workflow の必須ジョブ、公開判定、比較結果と文書。注入用と公開用のアーカイブは別々に照合し、両方の内部 `orb.yml` が全バイト一致することを確認する。 |
+| `orb_gate.producer` | 注入用の commit、src ツリー、pipeline、workflow、pack ジョブ、アーカイブと内部 YAML の SHA-256。続行設定と ZIP も同じ生成元に結び付ける。 |
+| `role_evidence.groups` | `control` は両経路の A・B 各1件で計4件、`independent` は両経路の事前配置各1件で計2件。別々のジョブ番号を必要とする。 |
+| `role_evidence.jobs` | epel の commit、実際に受け取った設定と埋め込み YAML、展開後の手順、入力のハッシュと差分、診断、終了値、導入元、解決先。各ジョブの原記録から判定を再計算する。 |
+
+事前配置のコピーは `ROLE_SHA` の Git ツリー（短名の A）に一致し、lint が読む
+`converge.yml` は名前空間付きの B と一致する必要がある。B と独立ジョブの解決先は
+どちらも当該ジョブのチェックアウトで、事前配置先ではない。
+
+- 終了 `0` で `decision` が `eligible-for-human-approval` なら、人間の公開判断に進める。
+  これだけで公開承認は成立しない。
+- 終了 `1` で `withheld` なら `reason` を確認する。欠落・重複・失敗・スキップや別の候補・
+  ジョブの混入、取得不能の場合は保留する。参照した SHA、pipeline 番号、workflow UUID と
+  Artifacts を確認し、同じ入力で再照合する。判定結果を取得できない場合も保留する。
+
+移行例の `molecule test`（#5629）は別途記録する。実施の有無や成否は判定に含めない。
+Orb 側のシナリオ依存を調べる既存回帰 `python-molecule-test` は引き続き必須。
+
+## オフラインでの異常系の確認
+
+上記の `unittest discover` は保存済みの試作 pack と合成した6件の記録を使う。
+各ジョブの欠落・重複・失敗・スキップ、別の診断・解決先、異なる事前配置 revision、
+入力や実行 YAML の変更、片側だけの成功を試す。この試験の成功は実測の代用にはならない。
 
 ## v2.1.0 の記録
 
-`bundle.py` の生成コマンドは 3.0.0 専用で、対象版の省略や旧版 pack を拒否する。
-`role.py` と `verify_short.py` は旧版の4ジョブの記録を再現するために残している。
-`release_decision.py` は v2.1.0 の判定専用で、v3 候補の公開可否を判定できない。
+旧キー省略・明示の4件を再照合するときは [v2.1.0 の判定処理](https://github.com/circleci-orbs-mamono210/ansible-lint/blob/111101f9cf9b8df0dc9c4e556a68abac115d4839/.circleci/release_decision.py)
+をその版のチェックアウトで使う。v3 の判定は旧版の workflow と4件の記録を拒否する。

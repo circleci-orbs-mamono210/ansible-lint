@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True
 from release_graph import (
     ALL, FIXTURES, GATE, PUBLISH, REGRESSIONS, SETUP, TEST, V3, blockers, check, check_execute, exercise, regression
 )
-from evidence import ORB, SOURCE, api, digest, download, items, read, save, select
+from evidence import ORB, SOURCE, api, digest, download, items, read, save, select, standard
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "short-name"))
 import bundle
@@ -195,26 +195,56 @@ def check_pack(purpose, job_url, pack, archive, row, suite, suite_hash):
     adopted_differences(row)
 
 
-def check_runs(omitted, runtime, pack, jobs):
+def check_runs(omitted, runtime, pack, jobs, workflow):
     check(omitted["target_release"] == runtime["target_release"] == V3
           and omitted["yaml_sha256"] == runtime["orb_yaml_sha256"] == pack["yaml_sha256"]
-          and omitted["workflow"] == runtime["workflow"] == os.environ["CIRCLE_WORKFLOW_ID"]
+          and omitted["workflow"] == runtime["workflow"] == workflow
           and omitted["pipeline_number"] == runtime["pipeline_number"] == pack["pipeline_number"]
           and omitted["pack_job_url"] == runtime["pack_job_url"] == pack["pack_job_url"],
           "standard or regression report belongs to a different member or workflow")
+    specs = standard.inputs()
     runs = omitted["runs"]
     check(len(runs) == len(FIXTURES)
-          and {(f"omitted-{r['route']}-{r['case']}", r["job"]) for r in runs} ==
-          {(n, jobs[TEST + "/" + n]["number"]) for n in FIXTURES},
-          "missing or foreign standard runs")
-    check(set(runtime["execute_jobs"]) == REGRESSIONS.keys()
-          and set(runtime["install_jobs"]) == set(regression.INSTALL_JOBS)
-          and all(r["job_url"] == jobs[TEST + "/" + n]["url"]
-                  for group in ("execute_jobs", "install_jobs") for n, r in runtime[group].items()),
+          and {f"omitted-{r['route']}-{r['case']}" for r in runs} == FIXTURES,
+          "missing or duplicate standard runs")
+    for row in runs:
+        case = row["case"]
+        name = f"omitted-{row['route']}-{case}"
+        job = jobs[TEST + "/" + name]
+        diagnoses = ([{"file": str(Path(row["root"]) / specs[case]["playbook"]),
+                       "line": 6, "rule": "name[missing]"}] if case == "negative" else [])
+        check(row["input"] == specs[case] and row["image"] == pack["jobs"][name]["image"]
+              and row["job"] == job["number"] and row["job_url"] == job["url"]
+              and row["orb_install_count"] == int(case in ("mixed", "scenario"))
+              and row["lint_exit"] == (2 if diagnoses else 0)
+              and row["diagnostics"] == diagnoses and row["diagnostic_count"] == len(diagnoses),
+              name + ": wrong input, job, installation, lint exit or diagnostic")
+
+    check(runtime["job_url"] == jobs[TEST + "/runtime-regression"]["url"]
+          and runtime["scenario_input"] == specs["scenario"]
+          and runtime["scenario_controls_job"] == jobs[TEST + "/omitted-results"]["url"]
+          and runtime["execute_jobs"].keys() == REGRESSIONS.keys()
+          and runtime["install_jobs"].keys() == set(regression.INSTALL_JOBS),
           "missing or foreign runtime regressions")
+    expected = read(SOURCE / "tests/negative-expected.json")["violations"]
+    for name, case in REGRESSIONS.items():
+        job = jobs[TEST + "/" + name]
+        run = runtime["execute_jobs"][name]
+        negative = case == "negative"
+        lint = dict(argv=[], exit_code=2 if negative else 0, violations=expected if negative else [])
+        check(run["case"] == case and run["job"] == job["number"] and run["job_url"] == job["url"]
+              and compiler.canonical(run["lint"]) == compiler.canonical(lint),
+              name + ": unexpected regression job or lint result")
+    for name, run in runtime["install_jobs"].items():
+        check(run["status"] == "success" and run["job_url"] == jobs[TEST + "/" + name]["url"],
+              name + ": wrong install job or status")
+    attempts = [r for r in runtime["negative_attempts"] if r["workflow"] == workflow]
+    check(sorted(r["job"] for r in attempts) == ["negative-test", "python-negative-test"]
+          and all(r["status"] == "success" and r["job_url"] == jobs[TEST + "/" + r["job"]]["url"]
+                  for r in attempts), "missing or unsuccessful negative controls in this workflow")
 
 
-def job_evidence(jobs, commit, pipeline, event_tag, target, workspace, pack, confirmed, destination):
+def evidence_paths(jobs):
     def job(scope, name):
         return jobs[scope + "/" + name]["number"]
 
@@ -228,15 +258,15 @@ def job_evidence(jobs, commit, pipeline, event_tag, target, workspace, pack, con
         n = job(scope, "orb-tools/pack")
         files[purpose] = (n, f"packed-orb-structure/baseline-{V3}-{purpose}.json")
         files[purpose + "-self-test"] = (n, f"packed-orb-structure/baseline-self-test-{V3}-{purpose}.json")
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        futures = {key: pool.submit(artifact_bytes, *entry) for key, entry in files.items()}
-        raw = {key: f.result() for key, f in futures.items()}
-    caller = raw.pop("epel")
+    return files
+
+
+def validate_reports(jobs, commit, pipeline, workflow, event_tag, target, pack, confirmed, raw):
+    """Shared by the Orb gate and the subsequent cross-repository replay."""
     results = {k: json.loads(data) for k, data in raw.items()}
     for key, row in results.items():
         check(row["result"] == "passed" and row.get("commit", row.get("orb_commit")) == commit
               and row["pipeline_id"] == pipeline, key + ": result belongs to another commit or pipeline")
-        (destination / (key + ".json")).write_bytes(raw[key])
     review = results["review"]
     check(review["event_tag"] == event_tag and review["version"] == target[1:]
           and review["job_url"] == jobs[SETUP + "/orb-tools/review"]["url"]
@@ -247,12 +277,25 @@ def job_evidence(jobs, commit, pipeline, event_tag, target, workspace, pack, con
         producer = pack if key == "injection" else confirmed["pack"]
         check_pack(key, jobs[scope + "/orb-tools/pack"]["url"], pack, producer["archive_sha256"],
                    results[key], results[name], digest(raw[name]))
+    check_runs(results["omitted"], results["runtime"], pack, jobs, workflow)
+    check(results["omitted"]["observer_sha256"] == bundle.OBSERVER_HASHES, "observer or probe mismatch")
+    return review
+
+
+def job_evidence(jobs, commit, pipeline, event_tag, target, workspace, pack, confirmed, destination):
+    files = evidence_paths(jobs)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = {key: pool.submit(artifact_bytes, *entry) for key, entry in files.items()}
+        raw = {key: f.result() for key, f in futures.items()}
+    caller = raw.pop("epel")
+    review = validate_reports(jobs, commit, pipeline, os.environ["CIRCLE_WORKFLOW_ID"], event_tag,
+                              target, pack, confirmed, raw)
+    for key, data in raw.items():
+        (destination / (key + ".json")).write_bytes(data)
     check(raw["publication"] == (workspace / f"baseline-{V3}-publication.json").read_bytes(),
           "publication comparison differs from the attached workspace")
-    check_runs(results["omitted"], results["runtime"], pack, jobs)
     source = bundle.check_v3_zip(io.BytesIO(caller), pack, (workspace / "omitted-pack/orb.yml").read_bytes(),
                                  bundle.base_config())
-    check(results["omitted"]["observer_sha256"] == bundle.OBSERVER_HASHES, "observer or probe mismatch")
     save(destination / "epel-source.json", source)
     receipt = "confirmed-execute-config.json"
     (destination / receipt).write_bytes((workspace / receipt).read_bytes())
