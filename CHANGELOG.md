@@ -7,6 +7,8 @@ with the compatibility and image-update policy in [README.md](README.md).
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-17
+
 ### Removed
 
 - **3.0.0 (major)** removes `molecule_role_test` and `molecule_playbook_test`
@@ -238,7 +240,8 @@ The exact release commit and publication date are unconfirmed.
 The historical entries use published source differences and the corresponding
 implementation history. No historical tag or compare link is assumed.
 
-[Unreleased]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v2.1.0...v3.0.0
 [2.1.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/circleci-orbs-mamono210/ansible-lint/compare/v1.0.0...v1.1.0
