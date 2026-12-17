@@ -7,6 +7,21 @@ with the compatibility and image-update policy in [README.md](README.md).
 
 ## [Unreleased]
 
+### Removed
+
+- **3.0.0 (major)** removes `molecule_role_test` and `molecule_playbook_test`
+  from `execute` on both executor paths. CircleCI rejects either key before
+  any job starts, even when set to `false`. Call `- ansible-lint/execute`
+  without arguments.
+- The Orb no longer pre-installs the checkout or the roles listed in
+  `roles/requirements.yml`. The 2.1.0 guarantee for short self-references
+  ends. Use `namespace.role_name` in the scenario. Under standard conditions,
+  lint resolves the checked-out role by that name and fetches declared
+  external roles. If another step needs a role before lint, install it in
+  your own job after tool setup. The Orb still installs scenario requirements
+  and returns the lint exit code.
+  [Migration guide for 2.1.0 users](README.md#updating-from-210-to-300)
+
 ## [2.1.0] - 2026-12-08
 
 ### Added
