@@ -184,8 +184,18 @@ Ansible handles short-name lookup. The Orb neither expands short names
 nor gives the checkout priority over an external role with the same name.
 Installing the checkout in advance cannot guarantee a short-name alias.
 
-**Molecule migration example — 未確認 (unverified).** The Orb runs lint.
-The consumer runs `molecule test` separately to check the migrated scenario.
+**Molecule migration check.** On 2026-12-17, the
+[epel CI job](https://circleci.com/gh/ansible-roles-mamono210/epel/1559)
+ran `molecule test` once with [the migrated `mamono210.epel` reference](https://github.com/ansible-roles-mamono210/epel/blob/c4dd813c97447117428747e47d5e66b84aa5b133/molecule/default/converge.yml#L8).
+The run exited 0 with Molecule 26.2.0 and ansible-core 2.20.3 against a
+CentOS Stream 9 container. The dependency step warned that `requirements.yml`
+and `collections.yml` were absent. The idempotence check reported zero
+changes and verification passed.
+
+The job mounted the checkout read-only at `/tmp/epel` and kept
+[`/tmp` on the role search path](https://github.com/ansible-roles-mamono210/epel/blob/c4dd813c97447117428747e47d5e66b84aa5b133/molecule/default/molecule.yml#L11-L16).
+The Orb runs lint. Run `molecule test` separately with your own images and
+role search path to check your migration.
 
 ### When a step needs a role before lint
 
