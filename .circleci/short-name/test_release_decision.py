@@ -98,6 +98,22 @@ class DecisionTests(unittest.TestCase):
         self.receipt["result"] = "failed"
         self.withheld()  # epel alone
 
+    def test_branch_lint_is_not_a_tag_prerequisite(self):
+        setup = self.lists["workflow/" + self.receipt["workflows"][SETUP] + "/job"]
+        tests = self.lists["workflow/" + self.receipt["workflows"][TEST] + "/job"]
+        lint = dict(setup[0], name="orb-lint", job_number=901, id=str(UUID(int=901)))
+        setup.append(lint)
+        self.assertEqual(self.decide()["decision"], decision.ELIGIBLE)
+        for change in ({"name": "unexpected"}, {"status": "failed"}, {"status": "skipped"},
+                       {"id": tests[0]["id"]}, {"job_number": tests[0]["job_number"]}):
+            with self.subTest(change=change), patch.dict(lint, change):
+                self.withheld()
+        setup.append(dict(lint, job_number=902, id=str(UUID(int=902))))
+        self.withheld()
+        setup.pop()
+        tests.append(setup.pop())
+        self.withheld()
+
     def test_each_required_job(self):
         for path, jobs in {**self.lists, **self.role.listings}.items():
             if not path.endswith("/job"):

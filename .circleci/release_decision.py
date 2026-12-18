@@ -39,10 +39,11 @@ def orb_jobs(p, args):
     setup = workflow(p, SETUP, args.pack_workflow or receipt["workflows"][SETUP])
     check(receipt["workflows"] == {SETUP: setup["id"], TEST: test["id"]},
           "different setup or continuation workflow")
+    # Validate the branch-only job when present. Only tag prerequisites belong in the receipt.
+    setup_jobs = successful_jobs(setup, REQUIRED[SETUP], optional={"orb-lint"})
+    unique_jobs([*current.values(), *setup_jobs.values()])
     jobs = {TEST + "/" + name: job for name, job in current.items()}
-    jobs.update({SETUP + "/" + name: job
-                 for name, job in successful_jobs(setup, REQUIRED[SETUP]).items()})
-    unique_jobs(jobs.values())
+    jobs.update({SETUP + "/" + name: setup_jobs[name] for name in REQUIRED[SETUP]})
     observed = {key: dict(number=j["job_number"], status=j["status"], url=job_url(j))
                 for key, j in jobs.items() if key != GATE}
     check(observed == receipt["jobs"], "release-gate prerequisites differ from actual jobs")
