@@ -140,11 +140,16 @@ class WorkflowTests(unittest.TestCase):
         configs = self.dependencies()
         self.assertEqual((len(graph.FIXTURES), len(graph.REGRESSIONS), len(graph.regression.INSTALL_JOBS)),
                          (16, 12, 4))
-        self.assertEqual(graph.inventory(configs).keys(), graph.ALL)
+        lint = graph.SETUP + "/orb-lint"
+        inventory = graph.inventory(configs)
+        self.assertEqual(inventory.keys(), graph.ALL | {lint})
+        self.assertEqual(inventory[lint]["requires"], [])
+        self.assertFalse(any(lint in job["requires"] for job in inventory.values()))
         with patch.object(graph, "check_commands"):
             report = graph.exercise(configs, TAG)
         self.assertEqual(len(report["tests"]), 1 + 5 * (len(graph.ALL) - 1))
         nodes = report["jobs"]
+        self.assertEqual({name for name, job in nodes.items() if job["active_on_tag"]}, graph.ALL)
         healthy = dict.fromkeys(graph.ALL - {graph.PUBLISH}, "success")
         for key in (graph.GATE, graph.PUBLISH):
             changed = {**nodes, key: {**nodes[key], "requires": []}}

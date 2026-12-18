@@ -36,10 +36,12 @@ def workflow(p, name, selected):
     return row
 
 
-def successful_jobs(wf, required):
+def successful_jobs(wf, required, *, optional=()):
+    """Validate the full job list, including any named optional jobs present."""
     rows = verify.items(f"workflow/{wf['id']}/job")
     jobs = {}
-    for name in sorted(required):
+    present = {row["name"] for row in rows if row["name"] in optional}
+    for name in sorted(set(required) | present):
         job = select(rows, "name", name)
         passed(job)
         match(
